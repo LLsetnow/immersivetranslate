@@ -159,5 +159,8 @@
   },
   "mangaReconnectLocal": {
     "message": "本地服务未连接，请点击“启动本地服务”后再测试。"
+  },
+  "mangaBatchErrorFallback": {
+    "message": "翻译后端批量处理失败"
   }
 }

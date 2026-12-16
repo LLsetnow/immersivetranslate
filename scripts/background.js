@@ -754,6 +754,7 @@ async function readMangaBatchStream(response, onEvent) {
   const reader = response.body.getReader();
   let buffer = new Uint8Array(0);
   let receivedDone = false;
+  let terminalError = '';
 
   function append(left, right) {
     const merged = new Uint8Array(left.byteLength + right.byteLength);
@@ -785,7 +786,15 @@ async function readMangaBatchStream(response, onEvent) {
         const event = decodeStreamJson(payload);
         if (!event) throw new Error('翻译后端返回了无效的批量事件');
         if (status === 2) {
-          await onEvent({ type: 'error', ...event });
+          const errorEvent = { type: 'error', ...event };
+          await onEvent(errorEvent);
+          terminalError = String(
+            errorEvent.error
+            || errorEvent.detail
+            || errorEvent.message
+            || chrome.i18n.getMessage('mangaBatchErrorFallback')
+            || 'Batch translation failed',
+          );
         } else {
           await onEvent(event);
         }
@@ -799,6 +808,7 @@ async function readMangaBatchStream(response, onEvent) {
   }
 
   if (buffer.byteLength) throw new Error('翻译后端返回了不完整的批量数据帧');
+  if (terminalError) throw new Error(terminalError);
   if (!receivedDone) throw new Error('翻译后端未发送批量完成事件');
 }
 
@@ -1019,7 +1029,7 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
     } else if (event.type === 'error' && Number.isInteger(Number(event.pageIndex))) {
       emitPageProgress(
         Number(event.pageIndex),
-        event.stage === 'download' ? 'prepare' : 'result',
+        event.stage === 'download' || event.stage === 'decode' ? 'prepare' : 'result',
         'error',
         event.stage || 'backend-error',
         event.error || '批量翻译失败',
