@@ -1331,19 +1331,19 @@
   }
 
   function formatBackendLabel(mode) {
-    return mode === 'aigate' ? '云端' : '本地';
+    return MangaBackendSettings.label(mode);
   }
 
   function updateBackendBadge(mode) {
     backendNode.textContent = formatBackendLabel(mode);
-    backendNode.title = mode === 'aigate' ? '当前批次使用云端翻译后端' : '当前批次使用本地翻译后端';
+    backendNode.title = chrome.i18n.getMessage('mangaBatchBackend', MangaBackendSettings.label(mode));
   }
 
   function syncSavedBackendBadge() {
     try {
       chrome.storage.local.get(['mangaBackendMode'], settings => {
         if (chrome.runtime.lastError || state.running) return;
-        updateBackendBadge(settings?.mangaBackendMode === 'aigate' ? 'aigate' : 'local');
+        updateBackendBadge(MangaBackendSettings.normalizeMode(settings?.mangaBackendMode));
       });
     } catch (_) {
       updateBackendBadge('local');
@@ -1357,7 +1357,7 @@
 
   function setProgressBackend(task, mode, version) {
     if (!task) return;
-    task.backend = mode === 'aigate' ? 'aigate' : 'local';
+    task.backend = MangaBackendSettings.normalizeMode(mode);
     task.pageProgressVersion = Number(version) || 0;
     updateBackendBadge(task.backend);
     const unreported = task.pageProgressVersion < 1;
@@ -1715,7 +1715,7 @@
   syncSavedBackendBadge();
   chrome.storage.onChanged?.addListener((changes, areaName) => {
     if (areaName === 'local' && changes.mangaBackendMode && !state.running) {
-      updateBackendBadge(changes.mangaBackendMode.newValue === 'aigate' ? 'aigate' : 'local');
+      updateBackendBadge(MangaBackendSettings.normalizeMode(changes.mangaBackendMode.newValue));
     }
   });
 
