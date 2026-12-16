@@ -769,6 +769,10 @@
 
           const pageIndex = Number(message.pageIndex);
           const entry = entriesByIndex.get(pageIndex);
+          if (message.action === 'mangaBatchPatch' && entry && !settledIndexes.has(pageIndex)) {
+            void applyImagePatch(entry, message);
+            return;
+          }
           if (message.action === 'mangaBatchImage' && entry && !settledIndexes.has(pageIndex)) {
             settledIndexes.add(pageIndex);
             queueResultHandler(entry, async () => {
@@ -2187,6 +2191,118 @@
     });
   }
 
+  function clearEntryPatches(entry) {
+    if (!entry) return;
+    if (entry.patchResizeObserver) {
+      try {
+        entry.patchResizeObserver.disconnect();
+      } catch {
+        // Ignore observer teardown errors.
+      }
+      entry.patchResizeObserver = null;
+    }
+    if (entry.patchUrls instanceof Map) {
+      entry.patchUrls.forEach(url => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke errors.
+        }
+      });
+      entry.patchUrls.clear();
+    }
+    if (entry.patchLayer) {
+      try {
+        entry.patchLayer.remove();
+      } catch {
+        // Ignore DOM removal errors.
+      }
+      entry.patchLayer = null;
+    }
+  }
+
+  function syncPatchLayerGeometry(entry, liveElement) {
+    if (!entry?.patchLayer || !liveElement?.isConnected) return;
+    const layer = entry.patchLayer;
+    layer.style.left = `${liveElement.offsetLeft}px`;
+    layer.style.top = `${liveElement.offsetTop}px`;
+    layer.style.width = `${liveElement.offsetWidth}px`;
+    layer.style.height = `${liveElement.offsetHeight}px`;
+  }
+
+  function ensurePatchLayer(entry, liveElement) {
+    if (!liveElement?.isConnected) return null;
+    const parent = liveElement.offsetParent || liveElement.parentElement;
+    if (!parent) return null;
+    if (entry.patchLayer && entry.patchLayer.parentElement === parent) {
+      syncPatchLayerGeometry(entry, liveElement);
+      return entry.patchLayer;
+    }
+    clearEntryPatches(entry);
+    const computedPos = window.getComputedStyle(parent).position;
+    if (computedPos === 'static') {
+      parent.style.position = 'relative';
+    }
+    const layer = document.createElement('div');
+    layer.className = 'immersive-manga-patch-layer';
+    layer.style.position = 'absolute';
+    layer.style.pointerEvents = 'none';
+    layer.style.overflow = 'hidden';
+    layer.style.zIndex = '2';
+    parent.appendChild(layer);
+    entry.patchLayer = layer;
+    entry.patchUrls = new Map();
+    syncPatchLayerGeometry(entry, liveElement);
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => syncPatchLayerGeometry(entry, liveElement));
+      ro.observe(liveElement);
+      entry.patchResizeObserver = ro;
+    }
+    return layer;
+  }
+
+  async function applyImagePatch(entry, patch) {
+    if (!entry || entry.completed === true || state.showingOriginal) return;
+    const pageW = Number(patch.pageWidth);
+    const pageH = Number(patch.pageHeight);
+    const x = Number(patch.x);
+    const y = Number(patch.y);
+    const w = Number(patch.w);
+    const h = Number(patch.h);
+    if (!patch.data || !(pageW > 0) || !(pageH > 0) || !(w > 0) || !(h > 0)) return;
+
+    const liveElement = resolveLiveImageElement(entry);
+    if (!liveElement || !liveElement.isConnected) return;
+    const layer = ensurePatchLayer(entry, liveElement);
+    if (!layer) return;
+
+    const blob = makeResultBlob(patch.data, patch.mimeType || 'image/jpeg');
+    const patchUrl = URL.createObjectURL(blob);
+    const key = `${patch.regionIndex ?? 'r'}:${x}:${y}`;
+    const prevUrl = entry.patchUrls.get(key);
+    if (prevUrl) URL.revokeObjectURL(prevUrl);
+    entry.patchUrls.set(key, patchUrl);
+
+    let imgEl = layer.querySelector(`img[data-patch-key="${CSS.escape(key)}"]`);
+    if (!imgEl) {
+      imgEl = document.createElement('img');
+      imgEl.dataset.patchKey = key;
+      imgEl.alt = '';
+      imgEl.style.position = 'absolute';
+      imgEl.style.pointerEvents = 'none';
+      imgEl.style.display = 'block';
+      imgEl.style.margin = '0';
+      imgEl.style.padding = '0';
+      imgEl.style.border = '0';
+      layer.appendChild(imgEl);
+    }
+    imgEl.style.left = `${(x / pageW) * 100}%`;
+    imgEl.style.top = `${(y / pageH) * 100}%`;
+    imgEl.style.width = `${(w / pageW) * 100}%`;
+    imgEl.style.height = `${(h / pageH) * 100}%`;
+    imgEl.src = patchUrl;
+  }
+
   async function replaceImage(entry, response) {
     const blob = makeResultBlob(response.data, response.mimeType || 'image/png');
     const nextResultUrl = URL.createObjectURL(blob);
@@ -2212,6 +2328,7 @@
     const previousResultUrl = entry.resultUrl;
     entry.resultUrl = nextResultUrl;
     if (previousResultUrl) URL.revokeObjectURL(previousResultUrl);
+    clearEntryPatches(entry);
     applyEntryImageSource(entry);
     await yieldToBrowserPaint();
   }
@@ -2236,7 +2353,10 @@
 
   function setAllImageSources(showOriginal) {
     state.showingOriginal = showOriginal;
-    state.entries.forEach(entry => applyEntryImageSource(entry));
+    state.entries.forEach(entry => {
+      if (showOriginal) clearEntryPatches(entry);
+      applyEntryImageSource(entry);
+    });
     setRunningControls();
   }
 
