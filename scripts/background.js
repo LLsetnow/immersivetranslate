@@ -312,22 +312,53 @@ function pruneMangaPrefetchCache() {
   }
 }
 
-async function fetchMangaSourceBlobFresh(url) {
-  let response = null;
+const MANGA_SOURCE_FETCH_TIMEOUT_MS = 20000;
+const MANGA_SOURCE_DOWNLOAD_CONCURRENCY = 4;
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = MANGA_SOURCE_FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    response = await fetch(url, { credentials: 'omit', cache: 'force-cache' });
-    if (response.ok) {
-      const blob = await response.blob();
-      if (blob.size) return blob;
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw new Error(`下载原图超时（>${Math.round(timeoutMs / 1000)}s）`);
     }
-  } catch {
-    // Fall through to uncached network fetch.
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  response = await fetch(url, { credentials: 'omit', cache: 'no-store' });
-  if (!response.ok) throw new Error(`下载原图失败（HTTP ${response.status}）`);
+}
+
+async function readValidImageBlob(response) {
+  if (!response.ok) {
+    throw new Error(`下载原图失败（HTTP ${response.status}）`);
+  }
+  const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html') || contentType.includes('application/xhtml')) {
+    throw new Error(`图床返回了网页拦截页而非图片（HTTP ${response.status}）`);
+  }
   const blob = await response.blob();
   if (!blob.size) throw new Error('下载到空图片');
   return blob;
+}
+
+async function fetchMangaSourceBlobFresh(url) {
+  const attempts = [
+    { credentials: 'include', cache: 'force-cache' },
+    { credentials: 'include', cache: 'no-store' },
+    { credentials: 'omit', cache: 'no-store' },
+  ];
+  let lastError = null;
+  for (const options of attempts) {
+    try {
+      const response = await fetchWithTimeout(url, options, MANGA_SOURCE_FETCH_TIMEOUT_MS);
+      return await readValidImageBlob(response);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error('下载原图失败');
 }
 
 async function fetchMangaSourceBlob(url, { consumePrefetch = true } = {}) {
@@ -1174,28 +1205,38 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
   const useMultipart = Boolean(backend.batchMultipartUpload);
   const useBinaryResults = Number(backend.batchBinaryStreamVersion) >= 1;
 
-  const fetched = await Promise.all(entries.map(async entry => {
-    emitPageProgress(entry.pageIndex, 'prepare', 'running', 'download');
-    try {
-      const blob = await fetchMangaSourceBlob(entry.url);
-      emitPageProgress(entry.pageIndex, 'prepare', 'running', 'submit');
-      if (useMultipart) {
-        return {
-          ok: true,
-          entry,
-          blob,
-        };
+  const fetched = new Array(entries.length);
+  let fetchCursor = 0;
+  const fetchWorker = async () => {
+    while (fetchCursor < entries.length) {
+      const idx = fetchCursor++;
+      const entry = entries[idx];
+      emitPageProgress(entry.pageIndex, 'prepare', 'running', 'download');
+      try {
+        const blob = await fetchMangaSourceBlob(entry.url);
+        emitPageProgress(entry.pageIndex, 'prepare', 'running', 'submit');
+        if (useMultipart) {
+          fetched[idx] = {
+            ok: true,
+            entry,
+            blob,
+          };
+        } else {
+          fetched[idx] = {
+            ok: true,
+            entry,
+            image: arrayBufferToBase64(await blob.arrayBuffer()),
+          };
+        }
+      } catch (error) {
+        emitPageProgress(entry.pageIndex, 'prepare', 'error', 'download', error.message || String(error));
+        fetched[idx] = { ok: false, entry, error: error.message || String(error) };
       }
-      return {
-        ok: true,
-        entry,
-        image: arrayBufferToBase64(await blob.arrayBuffer()),
-      };
-    } catch (error) {
-      emitPageProgress(entry.pageIndex, 'prepare', 'error', 'download', error.message || String(error));
-      return { ok: false, entry, error: error.message || String(error) };
     }
-  }));
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(MANGA_SOURCE_DOWNLOAD_CONCURRENCY, entries.length) }, () => fetchWorker()),
+  );
 
   const validEntries = [];
   fetched.forEach(item => {
