@@ -4,6 +4,7 @@
   "path": "/Users/apple/Documents/github/immersivetranslate/native-host/manga_backend_host",
   "type": "stdio",
   "allowed_extensions": [
-    "immersivetranslate@timecyber.local"
+    "immersivetranslate@timecyber.local",
+    "immersivetranslate-windows@timecyber.local"
   ]
 }

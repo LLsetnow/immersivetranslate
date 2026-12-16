@@ -2,7 +2,13 @@
 (function () {
   'use strict';
 
-  const STORAGE_KEY = 'mangaTranslatorConfig';
+  const mangaSettings = globalThis.MangaBackendSettings;
+  mangaSettings.localizePage();
+  let backendMode = mangaSettings.normalizeMode();
+  let configLoad = 0;
+  let loading = false;
+  const configKey = () => mangaSettings.configKey(backendMode);
+  const drafts = new Map();
   const NATIVE_HOST = 'com.timecyber.immersivetranslate.manga_backend';
   const COMBO_OPTIONS = {
     'cli.format': ['不指定', 'png', 'jpg', 'jpeg', 'jfif', 'webp', 'avif', 'bmp', 'tiff', 'tif', 'heic', 'heif'],
@@ -429,37 +435,52 @@
     setStatus(message || '配置已载入，保存或应用前仍可继续编辑', 'success');
   }
 
-  async function loadInitialConfig() {
-    const stored = await storageGet([STORAGE_KEY]);
-    if (stored[STORAGE_KEY] && typeof stored[STORAGE_KEY] === 'object') {
-      state.config = clone(stored[STORAGE_KEY]);
-      state.dirty = false;
-      renderFields();
-      renderExtras();
-      setStatus('已载入扩展保存的统一配置', 'success');
-      return;
-    }
+  async function loadInitialConfig(mode = backendMode) {
+    const loadingId = ++configLoad;
+    const key = mangaSettings.configKey(mode);
+    const name = mangaSettings.label(mode);
+    loading = true;
     try {
-      const response = await sendNativeMessage({ action: 'readMangaConfig' });
-      if (!response.success || !response.config) throw new Error(response.error || '读取本机配置失败');
-      state.config = clone(response.config);
+      const stored = await storageGet([key]);
+      let config = drafts.get(key) || stored[key];
+      if (!config || typeof config !== 'object') {
+        const response = await readBackendConfig(mode);
+        if (!response.success || !response.config) throw new Error(response.error || chrome.i18n.getMessage('mangaNoConfig'));
+        config = response.config;
+      }
+      if (loadingId !== configLoad) return;
+      state.config = clone(config);
+      state.dirty = drafts.has(key);
+      renderFields();
+      renderExtras();
+      setStatus(chrome.i18n.getMessage('mangaConfigLoaded', name), 'success');
+    } catch (error) {
+      if (loadingId !== configLoad) return;
+      state.config = {};
       state.dirty = false;
       renderFields();
       renderExtras();
-      setStatus(`已读取本机配置：${response.path || 'config.json'}。保存后将作为本地与云端统一配置。`, 'success');
-    } catch (error) {
-      state.config = {};
-      renderFields();
-      renderExtras();
-      setStatus(`未找到已保存配置：${error.message}。可以导入配置文件后继续。`, 'error');
+      setStatus(chrome.i18n.getMessage('mangaLoadFailure', [name, error.message]), 'error');
+    } finally {
+      if (loadingId === configLoad) loading = false;
     }
   }
 
+  function readBackendConfig(mode) {
+    return mode === 'windows'
+      ? mangaSettings.readWindowsConfig()
+      : sendNativeMessage({ action: 'readMangaConfig' });
+  }
+
   async function saveConfig() {
+    if (loading) throw new Error(chrome.i18n.getMessage('mangaConfigBusy'));
+    const key = configKey();
     const extras = JSON.parse(extraInput.value || '{}');
     if (!extras || typeof extras !== 'object' || Array.isArray(extras)) throw new Error('其他配置必须是 JSON 对象');
     const config = buildFullConfig(extras);
-    await storageSet({ [STORAGE_KEY]: config });
+    await storageSet({ [key]: config });
+    drafts.delete(key);
+    if (key !== configKey()) return;
     state.config = config;
     state.dirty = false;
     renderFields();
@@ -485,28 +506,36 @@
 
   async function applyConfig() {
     if (taskBusy) throw new Error('独立翻译任务运行或暂停期间不能应用配置');
+    if (loading) throw new Error(chrome.i18n.getMessage('mangaConfigBusy'));
+    const mode = backendMode;
+    const key = configKey();
     const extras = JSON.parse(extraInput.value || '{}');
     if (!extras || typeof extras !== 'object' || Array.isArray(extras)) throw new Error('其他配置必须是 JSON 对象');
     const config = buildFullConfig(extras);
     state.config = config;
-    await storageSet({ [STORAGE_KEY]: config });
+    await storageSet({ [key]: config });
+    drafts.delete(key);
+    if (mode !== backendMode) return;
     state.dirty = false;
-    setStatus('正在将统一配置应用到当前翻译后端…');
-    const result = await sendRuntimeMessage({ action: 'applyMangaTranslatorConfig', reloadLocalConfig: false });
+    setStatus(chrome.i18n.getMessage('mangaApplying'));
+    const result = await sendRuntimeMessage({ action: 'applyMangaTranslatorConfig', backend: mode, reloadLocalConfig: false });
+    if (mode !== backendMode) return;
     if (!result.success) throw new Error(result.error || '应用配置失败');
-    setStatus(`已应用到${result.backend === 'aigate' ? ' AIGate 云端' : ' 本地'}后端（配置 ${String(result.revision).slice(0, 12)}）`, 'success');
+    setStatus(chrome.i18n.getMessage('mangaApplied', [mangaSettings.label(result.backend), String(result.revision).slice(0, 12)]), 'success');
   }
 
   async function importConfig(file) {
     const parsed = JSON.parse(await file.text());
-    setConfig(parsed, `已导入 ${file.name}；保存或应用后会用于本地与云端翻译`);
+    setConfig(parsed, chrome.i18n.getMessage('mangaImported', file.name));
   }
 
   async function loadLocalConfig() {
-    setStatus('正在读取本机 manga-translator-ui 配置…');
-    const response = await sendNativeMessage({ action: 'readMangaConfig' });
-    if (!response.success || !response.config) throw new Error(response.error || '读取本机配置失败');
-    setConfig(response.config, `已载入本机配置 ${response.path || 'config.json'}；保存后将作为统一配置`);
+    const mode = backendMode;
+    setStatus(chrome.i18n.getMessage('mangaReading', mangaSettings.label(mode)));
+    const response = await readBackendConfig(mode);
+    if (mode !== backendMode) return;
+    if (!response.success || !response.config) throw new Error(response.error || chrome.i18n.getMessage('mangaReadFailed'));
+    setConfig(response.config, chrome.i18n.getMessage('mangaLoadedDefaults', mangaSettings.label(mode)));
   }
 
   async function initialize() {
@@ -520,6 +549,17 @@
       }));
       renderTabs();
       searchInput.addEventListener('input', renderFields);
+      backendMode = mangaSettings.normalizeMode((await storageGet(['mangaBackendMode'])).mangaBackendMode);
+      chrome.storage.onChanged?.addListener((changes, area) => {
+        if (area !== 'local' || !changes.mangaBackendMode) return;
+        const mode = mangaSettings.normalizeMode(changes.mangaBackendMode.newValue);
+        if (mode === backendMode) return;
+        const previousKey = configKey();
+        if (!loading && state.dirty) drafts.set(previousKey, clone(state.config));
+        backendMode = mode;
+        if (configKey() !== previousKey) loadInitialConfig(mode);
+        else setStatus(chrome.i18n.getMessage('mangaCurrentBackend', mangaSettings.label(mode)), 'info');
+      });
       await loadInitialConfig();
     } catch (error) {
       setStatus(`配置页初始化失败：${error.message}`, 'error');
@@ -532,7 +572,7 @@
     fileInput.value = '';
     if (file) importConfig(file).catch(error => setStatus(`导入失败：${error.message}`, 'error'));
   });
-  $('#load-local-config').addEventListener('click', () => loadLocalConfig().catch(error => setStatus(`读取本机配置失败：${error.message}`, 'error')));
+  $('#load-local-config').addEventListener('click', () => loadLocalConfig().catch(error => setStatus(chrome.i18n.getMessage('mangaReadError', error.message), 'error')));
   $('#save-config').addEventListener('click', () => saveConfig().catch(error => setStatus(`保存失败：${error.message}`, 'error')));
   $('#export-config').addEventListener('click', () => {
     try { downloadConfig(); } catch (error) { setStatus(`导出失败：${error.message}`, 'error'); }

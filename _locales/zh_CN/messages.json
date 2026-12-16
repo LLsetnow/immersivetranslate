@@ -1,10 +1,163 @@
 {
-    "appName": {
-      "message": "网页实时翻译",
-      "description": "扩展名称"
-    },
-    "appDesc": {
-      "message": "自动将网页上的英文翻译成中文",
-      "description": "扩展描述"
-    }
+  "appName": {
+    "message": "网页实时翻译",
+    "description": "扩展名称"
+  },
+  "appDesc": {
+    "message": "选中文本后点击右下角小点，使用阿里云翻译或本地引擎翻译",
+    "description": "扩展描述"
+  },
+  "mangaConfigScope": {
+    "message": "跟随当前后端 · MANGA CONFIGURATION"
+  },
+  "mangaConfigHelp": {
+    "message": "配置会应用到当前选择的后端。Windows 配置单独保存。"
+  },
+  "mangaReadDefaults": {
+    "message": "读取后端默认配置"
+  },
+  "mangaBackends": {
+    "message": "本机 / Windows / AIGate"
+  },
+  "mangaSelectDevice": {
+    "message": "选择处理漫画图片的设备。Windows 使用 SSH 转发，AIGate 将图片发送到你选择的云端实例。"
+  },
+  "mangaLocal": {
+    "message": "本机 App"
+  },
+  "mangaWindowsSsh": {
+    "message": "Windows 主机（SSH）"
+  },
+  "mangaAddress": {
+    "message": "共享服务地址"
+  },
+  "mangaConnectionHint": {
+    "message": "本机 App 使用 $1，Windows 使用 $2。本机启动和 AIGate 管理需要 Native Messaging 启动器。"
+  },
+  "mangaWindows": {
+    "message": "Windows 主机"
+  },
+  "mangaAigate": {
+    "message": "AIGate 云端"
+  },
+  "mangaNoConfig": {
+    "message": "缺少后端配置"
+  },
+  "mangaConfigLoaded": {
+    "message": "已载入 $1 配置"
+  },
+  "mangaLoadFailure": {
+    "message": "读取 $1 配置失败（$2）。也可以导入配置文件。"
+  },
+  "mangaConfigBusy": {
+    "message": "正在读取所选后端的配置"
+  },
+  "mangaApplying": {
+    "message": "正在将配置应用到当前翻译后端…"
+  },
+  "mangaApplied": {
+    "message": "已应用到 $1 后端（配置 $2）"
+  },
+  "mangaImported": {
+    "message": "已导入 $1。保存或应用后会用于当前后端。"
+  },
+  "mangaReading": {
+    "message": "正在读取 $1 的默认配置…"
+  },
+  "mangaReadFailed": {
+    "message": "读取后端默认配置失败"
+  },
+  "mangaLoadedDefaults": {
+    "message": "已载入 $1 的默认配置"
+  },
+  "mangaCurrentBackend": {
+    "message": "当前使用 $1"
+  },
+  "mangaReadError": {
+    "message": "读取后端配置失败（$1）"
+  },
+  "mangaHttpError": {
+    "message": "Windows 翻译服务返回 HTTP $1"
+  },
+  "mangaInvalidServer": {
+    "message": "Windows 后端身份或配置接口不匹配"
+  },
+  "mangaWindowsConfigError": {
+    "message": "读取 Windows 配置失败（HTTP $1）"
+  },
+  "mangaWindowsUnavailable": {
+    "message": "Windows 后端不可用（$1）。请检查 SSH 转发和 Windows 服务。"
+  },
+  "mangaSelectionChanged": {
+    "message": "后端选择已改变，请重新应用配置"
+  },
+  "mangaBatchBackend": {
+    "message": "当前批次使用 $1"
+  },
+  "mangaConnected": {
+    "message": "$1已连接"
+  },
+  "mangaDisconnected": {
+    "message": "$1未连接"
+  },
+  "mangaSsh": {
+    "message": "SSH 转发"
+  },
+  "mangaLocalBridge": {
+    "message": "本地保存桥"
+  },
+  "mangaConnecting": {
+    "message": "正在连接 $1…"
+  },
+  "mangaWindowsOutput": {
+    "message": "Windows 输出路径"
+  },
+  "mangaOutput": {
+    "message": "插件独立保存路径"
+  },
+  "mangaOutputWindowsHelp": {
+    "message": "填写 Windows 绝对路径，留空使用 Windows 默认输出目录。译图也可以在浏览器导出。"
+  },
+  "mangaOutputHelp": {
+    "message": "翻译结果和章节缓存会保存到此目录。"
+  },
+  "mangaSummary": {
+    "message": "$1 · 保存至 $2"
+  },
+  "mangaWindowsNote": {
+    "message": "Windows 处理并保存图片。启用云端文字翻译后，识别出的文字和上下文会发送给主机配置的模型。"
+  },
+  "mangaLocalNote": {
+    "message": "本机模式读取本机 manga-translator-ui/config/config.json。"
+  },
+  "mangaWindowsPid": {
+    "message": "Windows 服务已连接 · PID $1"
+  },
+  "mangaWindowsService": {
+    "message": "Windows 服务"
+  },
+  "mangaLocalService": {
+    "message": "本机服务"
+  },
+  "mangaUnavailable": {
+    "message": "$1未连接（$2）"
+  },
+  "mangaCheckWindows": {
+    "message": "检查 SSH 转发及 Windows 服务"
+  },
+  "mangaBackendUnavailable": {
+    "message": "$1翻译后端不可用（$2）"
+  },
+  "mangaRestartChapter": {
+    "message": "当前选择的翻译后端刚刚发生变化，请重新开始章节翻译"
+  },
+  "mangaSwitchFailed": {
+    "message": "切换翻译后端失败（$1）"
+  },
+  "mangaReconnectWindows": {
+    "message": "Windows 未连接，请在 AiServer 检查漫画翻译服务和 SSH 转发。"
+  },
+  "mangaReconnectLocal": {
+    "message": "本地服务未连接，请点击“启动本地服务”后再测试。"
   }
+}

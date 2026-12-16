@@ -11,9 +11,9 @@
   <main class="page-shell config-shell">
     <header class="hero">
       <div>
-        <p class="eyebrow">统一本地与云端 · MANGA CONFIGURATION</p>
+        <p class="eyebrow" data-i18n="mangaConfigScope"></p>
         <h1>漫画翻译配置</h1>
-        <p class="subtitle">沿用 manga-translator-ui 的设置分组。当前配置会同时用于本地 App 和 AIGate 云端实例。</p>
+        <p class="subtitle" data-i18n="mangaConfigHelp"></p>
       </div>
       <a class="button secondary back-link" href="workbench.html#plugin-config">插件配置</a>
     </header>
@@ -22,7 +22,7 @@
       <div class="config-toolbar">
         <div class="toolbar-group">
           <button id="import-config" class="button secondary" type="button">导入配置文件</button>
-          <button id="load-local-config" class="button secondary" type="button">读取本机配置</button>
+          <button id="load-local-config" class="button secondary" type="button" data-i18n="mangaReadDefaults"></button>
           <button id="export-config" class="button secondary" type="button">导出配置</button>
           <input id="config-file" type="file" accept="application/json,.json" hidden>
         </div>
@@ -67,6 +67,7 @@
       </details>
     </section>
   </main>
+  <script src="../scripts/manga-backend-settings.js"></script>
   <script src="config.js"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 {
-  "name": "网页实时翻译",
-  "description": "选中文本后点击右下角小点，使用阿里云翻译或本地引擎翻译",
-  "version": "1.1.1",
+  "name": "__MSG_appName__",
+  "description": "__MSG_appDesc__",
+  "version": "1.1.2",
   "manifest_version": 3,
   "default_locale": "zh_CN",
   "permissions": [
@@ -39,7 +39,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["scripts/translator.js", "scripts/content.js", "scripts/selection-trigger.js", "scripts/content-simple.js", "scripts/sidebar-translator.js", "scripts/manga-page.js"],
+      "js": ["scripts/translator.js", "scripts/content.js", "scripts/selection-trigger.js", "scripts/content-simple.js", "scripts/sidebar-translator.js", "scripts/manga-backend-settings.js", "scripts/manga-page.js"],
       "css": ["styles/sidebar-button.css"],
       "run_at": "document_end"
     }
