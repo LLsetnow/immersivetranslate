@@ -312,8 +312,17 @@ function pruneMangaPrefetchCache() {
   }
 }
 
-const MANGA_SOURCE_FETCH_TIMEOUT_MS = 20000;
+const MANGA_SOURCE_FETCH_TIMEOUT_MS = 12000;
 const MANGA_SOURCE_DOWNLOAD_CONCURRENCY = 4;
+
+function base64ToBlob(base64, mimeType = 'image/webp') {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType || 'image/webp' });
+}
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = MANGA_SOURCE_FETCH_TIMEOUT_MS) {
   const controller = new AbortController();
@@ -343,11 +352,12 @@ async function readValidImageBlob(response) {
   return blob;
 }
 
-async function fetchMangaSourceBlobFresh(url) {
+async function fetchMangaSourceBlobFresh(url, { referrer = '' } = {}) {
+  const refOpts = referrer && /^https?:\/\//i.test(referrer) ? { referrer } : {};
   const attempts = [
-    { credentials: 'include', cache: 'force-cache' },
-    { credentials: 'include', cache: 'no-store' },
-    { credentials: 'omit', cache: 'no-store' },
+    { credentials: 'include', cache: 'force-cache', ...refOpts },
+    { credentials: 'include', cache: 'no-store', ...refOpts },
+    { credentials: 'omit', cache: 'no-store', ...refOpts },
   ];
   let lastError = null;
   for (const options of attempts) {
@@ -361,7 +371,7 @@ async function fetchMangaSourceBlobFresh(url) {
   throw lastError || new Error('下载原图失败');
 }
 
-async function fetchMangaSourceBlob(url, { consumePrefetch = true } = {}) {
+async function fetchMangaSourceBlob(url, { consumePrefetch = true, referrer = '' } = {}) {
   if (!/^https?:\/\//i.test(url)) throw new Error('图片地址不是 HTTP/HTTPS');
   pruneMangaPrefetchCache();
   const cached = mangaSourcePrefetchCache.get(url);
@@ -384,7 +394,7 @@ async function fetchMangaSourceBlob(url, { consumePrefetch = true } = {}) {
     }
     return blob;
   }
-  return fetchMangaSourceBlobFresh(url);
+  return fetchMangaSourceBlobFresh(url, { referrer });
 }
 
 function prefetchMangaImagesInBackground(urls) {
@@ -1213,7 +1223,9 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
       const entry = entries[idx];
       emitPageProgress(entry.pageIndex, 'prepare', 'running', 'download');
       try {
-        const blob = await fetchMangaSourceBlob(entry.url);
+        const blob = entry.prefetchedData
+          ? base64ToBlob(entry.prefetchedData, entry.prefetchedMime || 'image/webp')
+          : await fetchMangaSourceBlob(entry.url, { referrer: sourceUrl });
         emitPageProgress(entry.pageIndex, 'prepare', 'running', 'submit');
         if (useMultipart) {
           fetched[idx] = {
@@ -1225,7 +1237,7 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
           fetched[idx] = {
             ok: true,
             entry,
-            image: arrayBufferToBase64(await blob.arrayBuffer()),
+            image: entry.prefetchedData || arrayBufferToBase64(await blob.arrayBuffer()),
           };
         }
       } catch (error) {
