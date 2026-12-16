@@ -292,6 +292,7 @@ function extractMangaBackendCapabilities(info) {
     pageProgressVersion: Number(info?.pageProgressVersion) || 0,
     batchMultipartUpload: Boolean(info?.batchMultipartUpload),
     batchBinaryStreamVersion: Number(info?.batchBinaryStreamVersion) || 0,
+    batchPatchStreamVersion: Number(info?.batchPatchStreamVersion) || 0,
     startedAt: Number(info?.startedAt) || 0,
   };
 }
@@ -1095,7 +1096,7 @@ async function readMangaBatchStream(response, onEvent) {
 
       if (status === 1) {
         await onEvent({ type: 'progress', text: new TextDecoder().decode(payload) });
-      } else if (status === 4) {
+      } else if (status === 4 || status === 5) {
         if (payload.byteLength < 4) throw new Error('翻译后端返回了无效的二进制结果帧');
         const metaLen = (payload[0] * 0x1000000)
           + (payload[1] * 0x10000)
@@ -1107,7 +1108,11 @@ async function readMangaBatchStream(response, onEvent) {
         const meta = decodeStreamJson(payload.subarray(4, 4 + metaLen));
         if (!meta) throw new Error('翻译后端返回了无效的二进制结果元数据');
         const binaryData = payload.subarray(4 + metaLen);
-        await onEvent({ ...meta, binaryData });
+        await onEvent({
+          ...(status === 5 ? { type: 'patch' } : {}),
+          ...meta,
+          binaryData,
+        });
       } else if (status === 0 || status === 2 || status === 3) {
         const event = decodeStreamJson(payload);
         if (!event) throw new Error('翻译后端返回了无效的批量事件');
@@ -1155,6 +1160,18 @@ function postMangaBatchEvent(port, event) {
   if (!port) return false;
   if (event.type === 'page-progress') {
     return postMangaBatchMessage(port, { action: 'mangaBatchPageProgress', ...event });
+  }
+  if (event.type === 'patch') {
+    const { binaryData, ...rest } = event;
+    const data = typeof rest.data === 'string'
+      ? rest.data
+      : (binaryData ? arrayBufferToBase64(binaryData) : '');
+    return postMangaBatchMessage(port, {
+      action: 'mangaBatchPatch',
+      ...rest,
+      data,
+      encoding: 'base64',
+    });
   }
   if (event.type === 'result') {
     const { binaryData, ...rest } = event;
@@ -1222,6 +1239,7 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
 
   const useMultipart = Boolean(backend.batchMultipartUpload);
   const useBinaryResults = Number(backend.batchBinaryStreamVersion) >= 1;
+  const useStreamPatches = Number(backend.batchPatchStreamVersion) >= 1;
 
   const fetched = new Array(entries.length);
   let fetchCursor = 0;
@@ -1303,6 +1321,7 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
         : MANGA_AIGATE_TEMP_OUTPUT_FOLDER,
       configRevision: revision,
       ...(useBinaryResults ? { binaryResults: true } : {}),
+      ...(useStreamPatches ? { streamPatches: true } : {}),
     };
     const headers = backend.mode === 'aigate' ? { 'X-Nonce': backend.nonce } : {};
     if (useMultipart) {
@@ -1382,6 +1401,12 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
       return;
     }
     if (event.type === 'progress') return;
+    if (event.type === 'patch') {
+      if (!postEvent(event)) {
+        throw new Error('漫画翻译页面已离开，停止回传批量结果');
+      }
+      return;
+    }
     if (event.type === 'result') {
       const pageIndex = Number(event.pageIndex);
       if (backend.mode === 'aigate') {
