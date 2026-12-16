@@ -2,7 +2,7 @@
 globalThis.MangaBackendSettings = Object.freeze({
   windowsEndpoint: globalThis.navigator?.platform?.startsWith('Win')
     ? 'http://127.0.0.1:5003'
-    : 'http://127.0.0.1:15003',
+    : 'http://192.168.31.226:5003',
   windowsProjectRoot: 'e:/ai/manga-translator-ui',
   protocol: 'manga-translator-ui-shared-v2',
 

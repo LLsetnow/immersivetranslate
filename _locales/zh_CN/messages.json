@@ -26,7 +26,7 @@
     "message": "本机 App"
   },
   "mangaWindowsSsh": {
-    "message": "Windows 主机（SSH）"
+    "message": "Windows 主机（局域网）"
   },
   "mangaAddress": {
     "message": "共享服务地址"
@@ -86,7 +86,7 @@
     "message": "读取 Windows 配置失败（HTTP $1）"
   },
   "mangaWindowsUnavailable": {
-    "message": "Windows 后端不可用（$1）。请检查 SSH 转发和 Windows 服务。"
+    "message": "Windows 后端不可用（$1）。请检查局域网连接和 Windows 服务。"
   },
   "mangaSelectionChanged": {
     "message": "后端选择已改变，请重新应用配置"
@@ -101,7 +101,7 @@
     "message": "$1未连接"
   },
   "mangaSsh": {
-    "message": "SSH 转发"
+    "message": "局域网直连"
   },
   "mangaLocalBridge": {
     "message": "本地保存桥"
