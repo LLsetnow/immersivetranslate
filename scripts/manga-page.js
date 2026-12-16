@@ -524,35 +524,9 @@
 
   async function capturePageEntrySource(entry) {
     if (!entry?.url || !/^https?:\/\//i.test(entry.url)) return null;
-    // 1. Fetch from content-script context first: inherits page Referer, cookies,
-    // and Firefox/Zen cache partition (while MV2 host_permissions bypass CORS).
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 8000);
-    try {
-      const response = await fetch(entry.url, {
-        credentials: 'include',
-        cache: 'force-cache',
-        signal: controller.signal,
-      });
-      if (response.ok) {
-        const contentType = String(response.headers.get('content-type') || '').toLowerCase();
-        if (!contentType.includes('text/html') && !contentType.includes('application/xhtml')) {
-          const blob = await response.blob();
-          if (blob.size > 0) {
-            return {
-              prefetchedData: arrayBufferToBase64(await blob.arrayBuffer()),
-              prefetchedMime: blob.type || 'image/webp',
-            };
-          }
-        }
-      }
-    } catch {
-      // Fall through to rendered <img> canvas capture or background fetch.
-    } finally {
-      window.clearTimeout(timer);
-    }
-
-    // 2. Fallback: capture already-decoded pixels from the live <img> element (0 network).
+    // Only do zero-network local capture from an already-decoded <img> if
+    // same-origin/CORS-allowed; never issue duplicate network fetches that
+    // compete with background.js on slow proxies.
     try {
       const el = resolveLiveImageElement(entry);
       if (el && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0) {
