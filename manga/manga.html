@@ -16,7 +16,7 @@
       </div>
       <div class="hero-tools">
         <a class="button secondary" href="workbench.html#manga-config">漫画翻译配置</a>
-        <div class="hero-badge">本地 / AIGate</div>
+        <div class="hero-badge" data-i18n="mangaBackends"></div>
       </div>
     </header>
 
@@ -24,14 +24,15 @@
       <div class="panel-heading">
         <div>
           <h2>翻译后端</h2>
-          <p>本地模式使用当前电脑的 Manga Translator；云端模式通过 AIGate GPU 实例运行同一项目，翻译图片会上传到云端，结果自动保存回本地输出目录。</p>
+          <p data-i18n="mangaSelectDevice"></p>
         </div>
       </div>
       <div class="backend-health"><strong id="backend-status-badge">尚未检查</strong><span id="connection-summary">尚未检查</span><span id="local-bridge-status">本地保存桥：未检查</span><span id="remote-service-status" hidden>AIGate 云端：未检查</span></div>
       <div class="backend-mode-control">
         <label for="manga-backend-mode">选择后端</label>
         <select id="manga-backend-mode">
-          <option value="local">本地 App</option>
+          <option value="local" data-i18n="mangaLocal"></option>
+          <option value="windows" data-i18n="mangaWindowsSsh"></option>
           <option value="aigate">AIGate 云端 GPU</option>
         </select>
       </div>
@@ -106,7 +107,7 @@
 
       <div class="form-grid">
         <label>
-          <span>本地 App 核心桥接地址</span>
+          <span data-i18n="mangaAddress"></span>
           <input id="server-endpoint" type="url" value="http://127.0.0.1:5003" readonly spellcheck="false">
         </label>
         <label>
@@ -117,13 +118,13 @@
 
       <div class="path-setting">
         <label for="manga-output-folder">
-          <span>插件独立保存路径</span>
+          <span id="output-folder-label"></span>
           <div class="path-control">
             <input id="manga-output-folder" type="text" placeholder="留空则使用 App 当前输出目录" spellcheck="false">
             <button id="choose-output-folder" class="button secondary" type="button">选择文件夹</button>
           </div>
         </label>
-        <p>翻译结果和章节缓存清单会保存到此目录；缓存图片不占用浏览器 storage 配额。</p>
+        <p id="output-folder-note"></p>
       </div>
       <div class="path-setting plugin-batch-setting">
         <label for="plugin-batch-size">
@@ -147,7 +148,7 @@
         <button id="retry-failed-images" class="button secondary" type="button" hidden>重试失败页</button>
         <button id="retry-save-images" class="button secondary" type="button" hidden>重试保存译图</button>
       </div>
-      <p class="hint">本地模式由 <code>127.0.0.1:5003</code> 执行翻译；AIGate 模式把图片发送到云端实例，再由本机桥接保存结果。Firefox/Zen 首次使用前，请运行项目内的 <code>native-host/install-macos.sh</code> 安装一次本机启动器。</p>
+      <p id="backend-hint" class="hint"></p>
     </section>
 
     <section class="panel progress-panel" aria-live="polite">
@@ -207,6 +208,7 @@
       </div>
     </section>
   </main>
+  <script src="../scripts/manga-backend-settings.js"></script>
   <script src="manga.js"></script>
 </body>
 </html>

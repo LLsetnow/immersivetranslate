@@ -9,10 +9,10 @@
  * protocol and backend implementation in Python, but use a small native
  * launcher so macOS/Zen does not need to execute a Python shebang directly.
  */
-static const char *python_bin =
-    "/Users/apple/Documents/github/manga-translator-ui/.venv/bin/python";
-static const char *host_script =
-    "/Users/apple/Documents/github/immersivetranslate/native-host/manga_backend_host.py";
+#include "launcher-paths.h"
+
+static const char *python_bin = MANGA_NATIVE_PYTHON;
+static const char *host_script = MANGA_NATIVE_SCRIPT;
 
 int main(int argc, char **argv) {
   char **child_argv = calloc((size_t)argc + 2, sizeof(*child_argv));

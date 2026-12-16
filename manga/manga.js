@@ -2,7 +2,13 @@
 (function () {
   'use strict';
 
+  const mangaSettings = globalThis.MangaBackendSettings;
+  mangaSettings.localizePage();
   const DEFAULT_ENDPOINT = 'http://127.0.0.1:5003';
+  document.querySelector('#backend-hint').textContent = chrome.i18n.getMessage('mangaConnectionHint', [
+    new URL(DEFAULT_ENDPOINT).host,
+    new URL(mangaSettings.windowsEndpoint).host,
+  ]);
   const SHARED_BACKEND_PROTOCOL = 'manga-translator-ui-shared-v2';
   const SHARED_BACKEND_PROJECT_ROOT = '/Users/apple/Documents/github/manga-translator-ui';
   const AIGATE_TEMP_OUTPUT_FOLDER = '/tmp/immersive-translate-output';
@@ -45,7 +51,7 @@
     taskOutputFolderFromResume: false,
     batchSize: DEFAULT_PLUGIN_BATCH_SIZE,
     taskId: '',
-    backendMode: 'local',
+    backendMode: mangaSettings.normalizeMode(),
     aigateToken: '',
     aigateArea: '华东一区',
     aigateSkuName: '',
@@ -144,19 +150,22 @@
   }
 
   function reportBackendStatus() {
-    const ready = state.backendMode === 'local'
-      ? state.localBridgeReady
-      : state.localBridgeReady && state.remoteServiceReady;
+    const ready = state.backendMode === 'aigate'
+      ? state.localBridgeReady && state.remoteServiceReady
+      : state.localBridgeReady;
     const text = state.backendMode === 'aigate'
       ? (ready ? 'AIGate 与本地保存服务已连接' : 'AIGate 云端 · 本地保存桥')
-      : (ready ? '本地服务已连接' : '本地服务');
+      : chrome.i18n.getMessage(ready ? 'mangaConnected' : 'mangaDisconnected', mangaSettings.label(state.backendMode));
     if (connectionSummary) {
       connectionSummary.textContent = ready ? '可以翻译' : '尚未检查';
       connectionSummary.dataset.kind = ready ? 'success' : 'info';
     }
     if (backendStatusBadge) backendStatusBadge.textContent = text;
     if (localBridgeStatus) {
-      localBridgeStatus.textContent = `本地保存桥：${state.localBridgeReady ? '已连接' : '未连接'}`;
+      localBridgeStatus.textContent = chrome.i18n.getMessage(
+        state.localBridgeReady ? 'mangaConnected' : 'mangaDisconnected',
+        chrome.i18n.getMessage(state.backendMode === 'windows' ? 'mangaSsh' : 'mangaLocalBridge'),
+      );
       localBridgeStatus.dataset.kind = state.localBridgeReady ? 'success' : 'info';
     }
     if (remoteServiceStatus) {
@@ -246,7 +255,7 @@
         endpoint = normalizeAigateEndpoint(state.aigateEndpoint);
         headers['X-Nonce'] = state.aigateNonce;
       } else {
-        endpoint = validateLoopbackEndpoint(endpointInput.value || DEFAULT_ENDPOINT);
+        endpoint = mode === 'windows' ? mangaSettings.windowsEndpoint : validateLoopbackEndpoint(DEFAULT_ENDPOINT);
       }
       const response = await fetch(`${endpoint}/logs?offset=${state.logOffset}`, {
         headers,
@@ -258,7 +267,7 @@
       const nextOffset = Number(payload.offset);
       if (Number.isFinite(nextOffset)) state.logOffset = nextOffset;
       appendBackendLog(filterLogPollingNoise(payload.text));
-      const source = mode === 'aigate' ? '云端' : '本机';
+      const source = mangaSettings.label(mode);
       backendLogStatus.textContent = payload.size
         ? `${source}已连接 · 自动同步 · ${payload.path || (mode === 'aigate' ? 'shared-api.log' : 'manga-backend.log')}`
         : `${source}已连接，等待后端产生日志`;
@@ -884,11 +893,13 @@
       count: state.images.length,
       updatedAt: Date.now(),
     };
-    await storageSet({ mangaLastIndependentTask: record });
+    await storageSet({ [independentTaskKey()]: record });
   }
 
   async function restoreCachedResults() {
     if (!state.taskId || !state.images.length) return;
+    const mode = state.backendMode;
+    const task = state.taskId;
     try {
       const cache = await sendRuntimeMessage({
         action: 'getMangaCache',
@@ -897,7 +908,7 @@
         imageUrls: state.images.map(item => item.imageUrl || item.url),
         outputFolder: state.taskOutputFolder,
       });
-      if (!cache.success || !cache.found) return;
+      if (mode !== state.backendMode || task !== state.taskId || !cache.success || !cache.found) return;
       let restored = 0;
       for (const page of cache.pages || []) {
         const index = Number(page.index ?? page.pageIndex);
@@ -909,6 +920,7 @@
           sourceUrl: state.sourceUrl,
           outputFolder: state.taskOutputFolder,
         });
+        if (mode !== state.backendMode || task !== state.taskId) return;
         if (!cached.success || !cached.data) continue;
         const bytes = Uint8Array.from(atob(cached.data), character => character.charCodeAt(0));
         const mimeType = cached.mimeType || 'image/png';
@@ -932,9 +944,15 @@
     }
   }
 
+  function independentTaskKey() {
+    return state.backendMode === 'windows' ? 'mangaLastWindowsTask' : 'mangaLastIndependentTask';
+  }
+
   async function showResumeTaskNotice() {
-    const stored = await storageGet(['mangaLastIndependentTask']);
-    const task = stored.mangaLastIndependentTask;
+    const key = independentTaskKey();
+    const stored = await storageGet([key]);
+    if (key !== independentTaskKey()) return;
+    const task = stored[key];
     if (!task || Date.now() - Number(task.updatedAt || 0) > 30 * 24 * 60 * 60 * 1000 || task.taskId === state.taskId) return;
     resumeTaskLabel.textContent = `${task.title || '未完成任务'} · ${task.count || 0} 张 · ${task.kind === 'files' ? '需要重新选择原图' : '可读取本地缓存'}`;
     resumeTaskBox.hidden = false;
@@ -1226,14 +1244,21 @@
   }
 
   function renderBackendMode() {
-    state.backendMode = backendModeInput.value === 'aigate' ? 'aigate' : 'local';
+    const isWindows = state.backendMode === 'windows';
     aigateControls.hidden = state.backendMode !== 'aigate';
-    if (localControls) localControls.hidden = state.backendMode !== 'local';
-    startBackendButton.hidden = state.backendMode === 'local';
-    testButton.hidden = state.backendMode === 'local';
+    if (localControls) localControls.hidden = state.backendMode === 'aigate';
+    startLocalServiceButton.hidden = isWindows;
+    startBackendButton.hidden = state.backendMode !== 'aigate';
+    testButton.hidden = state.backendMode !== 'aigate';
+    chooseOutputFolderButton.hidden = isWindows;
+    endpointInput.value = isWindows ? mangaSettings.windowsEndpoint : DEFAULT_ENDPOINT;
+    $('#output-folder-label').textContent = isWindows ? chrome.i18n.getMessage('mangaWindowsOutput') : chrome.i18n.getMessage('mangaOutput');
+    $('#output-folder-note').textContent = isWindows
+      ? chrome.i18n.getMessage('mangaOutputWindowsHelp')
+      : chrome.i18n.getMessage('mangaOutputHelp');
     if (state.view === 'plugin') $('#source-panel-title').textContent = '本地服务与结果保存';
     const savedSummary = state.taskOutputFolder || state.outputFolder || '未设置（使用 App 当前输出目录）';
-    if (standaloneSummary) standaloneSummary.textContent = `后端：${state.backendMode === 'aigate' ? 'AIGate 云端' : '本地 App'} · 保存目录：${savedSummary}`;
+    if (standaloneSummary) standaloneSummary.textContent = chrome.i18n.getMessage('mangaSummary', [mangaSettings.label(state.backendMode), savedSummary]);
     startBackendButton.textContent = state.backendMode === 'aigate'
       ? '启动本地结果保存桥' : '启动 App 核心桥接';
     testButton.textContent = state.backendMode === 'aigate'
@@ -1242,13 +1267,16 @@
     if (note) {
       note.textContent = state.backendMode === 'aigate'
         ? '原图将上传到 AIGate；翻译结果回传后由本机共享服务写入所选目录和缓存清单。本地桥仅提供配置与缓存读写，不会执行本地翻译。本机启动前先从你的个人 GitHub 获取最新分支，再通过 SSH 只读隧道供云端 git pull 同步代码。'
-        : '本地模式读取本机 manga-translator-ui/config/config.json；此模式不需要 Web 登录，翻译结果保存在所选输出目录。';
+        : isWindows
+          ? chrome.i18n.getMessage('mangaWindowsNote')
+          : chrome.i18n.getMessage('mangaLocalNote');
     }
   }
 
   async function initializeBackendSettings() {
     const saved = await storageGet([
       'mangaOutputFolder',
+      'mangaWindowsOutputFolder',
       'batch_size',
       'mangaBackendMode',
       'mangaAigateToken',
@@ -1259,11 +1287,11 @@
       'mangaAigateEndpoint',
       'mangaAigateNonce',
     ]);
-    state.outputFolder = String(saved.mangaOutputFolder || '').trim();
+    state.backendMode = mangaSettings.normalizeMode(saved.mangaBackendMode);
+    state.outputFolder = String(saved[mangaSettings.outputKey(state.backendMode)] || '').trim();
     outputFolderInput.value = state.outputFolder;
     state.batchSize = normalizePluginBatchSize(saved.batch_size);
     pluginBatchSizeInput.value = String(state.batchSize);
-    state.backendMode = saved.mangaBackendMode === 'aigate' ? 'aigate' : 'local';
     state.aigateToken = String(saved.mangaAigateToken || '');
     state.aigateArea = String(saved.mangaAigateArea || '华东一区');
     state.aigateSkuName = String(saved.mangaAigateSkuName || '');
@@ -1299,10 +1327,20 @@
   }
 
   async function probeLocalBridge() {
+    const mode = state.backendMode;
     try {
+      if (mode === 'windows') {
+        const info = await mangaSettings.fetchWindowsInfo();
+        if (state.backendMode !== mode) return false;
+        state.localBridgeReady = true;
+        updateLocalServiceStatus(chrome.i18n.getMessage('mangaWindowsPid', String(info.pid)), 'success');
+        reportBackendStatus();
+        return true;
+      }
       const response = await fetch(`${DEFAULT_ENDPOINT}/backend_info`, { cache: 'no-store' });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const info = await response.json();
+      if (state.backendMode !== mode) return false;
       state.localBridgeReady = info?.service === 'manga-translator-ui'
         && info?.mode === 'shared'
         && info?.protocol === SHARED_BACKEND_PROTOCOL
@@ -1312,8 +1350,10 @@
       const api = info?.configApiVersion ? ` · 配置API v${info.configApiVersion}` : '';
       updateLocalServiceStatus(`本地服务：已连接${pid}${api}`, 'success');
     } catch (error) {
+      if (state.backendMode !== mode) return false;
       state.localBridgeReady = false;
-      updateLocalServiceStatus(`本地服务：未连接（${error.message || error}）`, 'error');
+      const label = mode === 'windows' ? chrome.i18n.getMessage('mangaWindowsService') : chrome.i18n.getMessage('mangaLocalService');
+      updateLocalServiceStatus(chrome.i18n.getMessage('mangaUnavailable', [label, String(error.message || error)]), 'error');
     }
     if (state.backendMode === 'local') state.remoteServiceReady = state.localBridgeReady;
     reportBackendStatus();
@@ -1603,6 +1643,10 @@
     const mode = state.backendMode;
     const localEndpoint = DEFAULT_ENDPOINT;
     try {
+      if (mode === 'windows') {
+        if (!(await probeLocalBridge())) throw new Error(chrome.i18n.getMessage('mangaCheckWindows'));
+        return { mode, endpoint: mangaSettings.windowsEndpoint, nonce: '' };
+      }
       let localReady = false;
       try {
         const localResponse = await fetch(`${localEndpoint}/backend_info`, { cache: 'no-store' });
@@ -1641,7 +1685,7 @@
     } catch (error) {
       if (mode === 'aigate') state.remoteServiceReady = false;
       reportBackendStatus();
-      setStatus(`${mode === 'aigate' ? 'AIGate 云端' : '本地'}翻译后端不可用：${error.message}`, 'error');
+      setStatus(chrome.i18n.getMessage('mangaBackendUnavailable', [mangaSettings.label(mode), error.message]), 'error');
       return false;
     }
   }
@@ -1714,7 +1758,7 @@
         taskId: state.taskId,
         pageIndex: index,
         sourceUrl: state.sourceUrl,
-        outputFolder: backend.mode === 'local'
+        outputFolder: backend.mode !== 'aigate'
           ? (state.taskOutputFolder || state.outputFolder || undefined)
           : AIGATE_TEMP_OUTPUT_FOLDER,
         configRevision: state.configRevision,
@@ -1734,6 +1778,7 @@
     item.resultUrl = URL.createObjectURL(resultBlob);
     item.resultDataUrl = await blobToDataUrl(resultBlob);
     if (backend.mode === 'aigate') {
+      item.pendingSaveOutputFolder = state.taskOutputFolder || state.outputFolder;
       const saveResponse = await fetch(
         `${DEFAULT_ENDPOINT}/cache/task/${encodeURIComponent(state.taskId)}/image/${index}`,
         {
@@ -1743,7 +1788,7 @@
             filename: item.name,
             imageUrl: item.imageUrl || item.url,
             sourceUrl: state.sourceUrl,
-            outputFolder: state.taskOutputFolder || state.outputFolder || undefined,
+            outputFolder: item.pendingSaveOutputFolder || undefined,
           }),
           headers: { 'Content-Type': 'application/json' },
           cache: 'no-store',
@@ -1796,7 +1841,7 @@
             filename: item.name,
             imageUrl: item.imageUrl || item.url,
             sourceUrl: state.sourceUrl,
-            outputFolder: state.taskOutputFolder || state.outputFolder || undefined,
+            outputFolder: item.pendingSaveOutputFolder || undefined,
           }),
           headers: { 'Content-Type': 'application/json' },
           cache: 'no-store',
@@ -1941,10 +1986,11 @@
     try {
       const applied = await sendRuntimeMessage({
         action: 'applyMangaTranslatorConfig',
+        backend: backend.mode,
         reloadLocalConfig: false,
       });
       if (!applied.success || !applied.revision) throw new Error(applied.error || '后端没有确认配置版本');
-      if (applied.backend !== backend.mode) throw new Error('当前选择的翻译后端刚刚发生变化，请重新开始章节翻译');
+      if (applied.backend !== backend.mode || state.backendMode !== backend.mode) throw new Error(chrome.i18n.getMessage('mangaRestartChapter'));
       state.configRevision = applied.revision;
     } catch (error) {
       setStatus(`无法应用统一漫画翻译配置：${error.message}`, 'error');
@@ -2035,7 +2081,7 @@
     if (state.running || state.paused || state.externalTaskActive) return;
     let endpoint;
     try {
-      endpoint = validateLoopbackEndpoint(endpointInput.value || DEFAULT_ENDPOINT);
+      endpoint = validateLoopbackEndpoint(DEFAULT_ENDPOINT);
     } catch (error) {
       setStatus(error.message, 'error');
       return;
@@ -2137,7 +2183,7 @@
       return;
     }
     state.outputFolder = outputFolderInput.value.trim();
-    storageSet({ mangaOutputFolder: state.outputFolder })
+    storageSet({ [mangaSettings.outputKey(state.backendMode)]: state.outputFolder })
       .then(async () => {
         if (!state.taskOutputFolderFromResume) {
           state.taskOutputFolder = state.outputFolder;
@@ -2164,11 +2210,32 @@
       pluginBatchSizeStatus.dataset.kind = 'error';
     }
   });
+  let backendSwitch = 0;
+
+  async function loadBackendOutputFolder(mode) {
+    const change = ++backendSwitch;
+    const key = mangaSettings.outputKey(mode);
+    const saved = await storageGet([key]);
+    if (change !== backendSwitch || state.backendMode !== mode) return;
+    state.outputFolder = String(saved[key] || '').trim();
+    outputFolderInput.value = state.outputFolder;
+    state.taskOutputFolder = state.outputFolder;
+    state.taskOutputFolderFromResume = false;
+    renderBackendMode();
+    if (state.view === 'standalone' && !state.images.length) {
+      state.pendingResumeRecord = null;
+      resumeTaskBox.hidden = true;
+      await showResumeTaskNotice();
+    }
+  }
+
   backendModeInput.addEventListener('change', async () => {
     if (state.running || state.paused || state.externalTaskActive) {
       backendModeInput.value = state.backendMode;
       return;
     }
+    const mode = mangaSettings.normalizeMode(backendModeInput.value);
+    state.backendMode = mode;
     renderBackendMode();
     state.logSource = 'current';
     logSourceInput.value = 'current';
@@ -2176,8 +2243,16 @@
     state.remoteServiceReady = false;
     reportBackendStatus();
     resetBackendLogCursor();
-    await storageSet({ mangaBackendMode: state.backendMode });
-    if (state.backendMode === 'local') await probeLocalBridge();
+    try {
+      await storageSet({ mangaBackendMode: mode });
+      await loadBackendOutputFolder(mode);
+    } catch (error) {
+      setStatus(chrome.i18n.getMessage('mangaSwitchFailed', error.message), 'error');
+      await initializeBackendSettings();
+      return;
+    }
+    if (state.backendMode !== mode) return;
+    await probeLocalBridge();
     if (state.backendMode === 'aigate' && state.aigateToken) await refreshAigateResources();
   });
   aigateTokenInput.addEventListener('change', async () => {
@@ -2259,11 +2334,13 @@
   });
   testLocalServiceButton.addEventListener('click', async () => {
     testLocalServiceButton.disabled = true;
-    setStatus('正在连接本地服务…');
+    setStatus(chrome.i18n.getMessage('mangaConnecting', mangaSettings.label(state.backendMode)));
     try {
       const connected = await probeLocalBridge();
       setStatus(
-        connected ? '本地 App 核心桥接已连接' : '本地服务未连接：可点击“启动本地服务”后再测试',
+        connected ? chrome.i18n.getMessage('mangaConnected', mangaSettings.label(state.backendMode))
+          : state.backendMode === 'windows' ? chrome.i18n.getMessage('mangaReconnectWindows')
+          : chrome.i18n.getMessage('mangaReconnectLocal'),
         connected ? 'success' : 'error',
       );
     } finally {
@@ -2285,10 +2362,11 @@
     if (state.running || state.paused || state.externalTaskActive) return;
     let backendChanged = false;
     if (changes.mangaBackendMode) {
-      const nextMode = changes.mangaBackendMode.newValue === 'aigate' ? 'aigate' : 'local';
+      const nextMode = mangaSettings.normalizeMode(changes.mangaBackendMode.newValue);
       if (nextMode !== state.backendMode) {
         state.backendMode = nextMode;
         backendModeInput.value = nextMode;
+        state.localBridgeReady = false;
         state.remoteServiceReady = false;
         state.logSource = 'current';
         logSourceInput.value = 'current';
@@ -2296,8 +2374,9 @@
         backendChanged = true;
       }
     }
-    if (changes.mangaOutputFolder) {
-      state.outputFolder = String(changes.mangaOutputFolder.newValue || '').trim();
+    const outputChange = changes[mangaSettings.outputKey(state.backendMode)];
+    if (outputChange) {
+      state.outputFolder = String(outputChange.newValue || '').trim();
       outputFolderInput.value = state.outputFolder;
       if (!state.taskOutputFolderFromResume) {
         state.taskOutputFolder = state.outputFolder;
@@ -2332,7 +2411,8 @@
     renderAigateResources();
     if (backendChanged) {
       reportBackendStatus();
-      if (state.backendMode === 'local') probeLocalBridge();
+      if (changes.mangaBackendMode) loadBackendOutputFolder(state.backendMode).catch(error => setStatus(error.message, 'error'));
+      probeLocalBridge();
       if (state.backendMode === 'aigate' && state.view !== 'standalone') resetBackendLogCursor();
     }
   });

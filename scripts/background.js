@@ -258,6 +258,9 @@ function getPublicSettings(settings) {
 }
 
 // Local app-core bridge. This is the manga-translator-ui shared mode, not its Web UI server.
+// Chromium uses a service worker; Firefox loads this script from its manifest.
+if (typeof importScripts === 'function') importScripts('manga-backend-settings.js');
+const mangaSettings = globalThis.MangaBackendSettings;
 const MANGA_BACKEND_ENDPOINT = 'http://127.0.0.1:5003';
 const MANGA_BACKEND_PROTOCOL = 'manga-translator-ui-shared-v2';
 const MANGA_BACKEND_PROJECT_ROOT = '/Users/apple/Documents/github/manga-translator-ui';
@@ -347,7 +350,10 @@ async function getMangaTranslationBackend() {
     'mangaAigateEndpoint',
     'mangaAigateNonce',
   ]);
-  const mode = settings.mangaBackendMode === 'aigate' ? 'aigate' : 'local';
+  const mode = mangaSettings.normalizeMode(settings.mangaBackendMode);
+  if (mode === 'windows') {
+    return { mode, endpoint: mangaSettings.windowsEndpoint, nonce: '' };
+  }
   if (mode === 'local') {
     return { mode, endpoint: MANGA_BACKEND_ENDPOINT, nonce: '' };
   }
@@ -370,13 +376,23 @@ async function getMangaTranslationBackend() {
   return { mode, endpoint, nonce };
 }
 
-async function ensureMangaTranslationBackend(outputFolder = '', options = {}) {
-  await ensureMangaBackend(outputFolder);
+async function ensureMangaTranslationBackend(options = {}) {
   const backend = await getMangaTranslationBackend();
+  if (backend.mode === 'windows') {
+    let info;
+    try {
+      info = await mangaSettings.fetchWindowsInfo();
+    } catch (error) {
+      throw new Error(chrome.i18n.getMessage('mangaWindowsUnavailable', error.message));
+    }
+    return { ...backend, pageProgressVersion: Number(info.pageProgressVersion) || 0 };
+  }
+  const localOutputFolder = await getMangaOutputFolder(backend.mode);
+  await ensureMangaBackend(localOutputFolder);
   if (backend.mode === 'local') {
     if (options.verifyCloud && !(await mangaBackendReady(true))) {
       mangaBackendReadyUntil = 0;
-      await ensureMangaBackend(outputFolder);
+      await ensureMangaBackend(localOutputFolder);
       if (!(await mangaBackendReady(true))) throw new Error('本地翻译后端共享接口不可用');
     }
     if (options.reloadLocalConfig) await reloadMangaBackendConfig();
@@ -457,24 +473,27 @@ function normaliseMangaSourceUrl(value) {
   }
 }
 
-async function getMangaOutputFolder() {
-  const settings = await storageGet(['mangaOutputFolder']);
-  return String(settings.mangaOutputFolder || '').trim();
+async function getMangaOutputFolder(mode) {
+  const saved = await storageGet(['mangaBackendMode', 'mangaOutputFolder', 'mangaWindowsOutputFolder']);
+  const key = mangaSettings.outputKey(mode ?? mangaSettings.normalizeMode(saved.mangaBackendMode));
+  return String(saved[key] || '').trim();
 }
 
-async function getMangaTranslatorConfig() {
-  const stored = await storageGet(['mangaTranslatorConfig']);
-  if (stored.mangaTranslatorConfig && typeof stored.mangaTranslatorConfig === 'object'
-    && !Array.isArray(stored.mangaTranslatorConfig)) {
-    return stored.mangaTranslatorConfig;
+async function getMangaTranslatorConfig(mode) {
+  const key = mangaSettings.configKey(mode);
+  const stored = await storageGet([key]);
+  if (stored[key] && typeof stored[key] === 'object' && !Array.isArray(stored[key])) {
+    return stored[key];
   }
 
-  const response = await sendNativeMessage({ action: 'readMangaConfig' });
+  const response = mode === 'windows'
+    ? await mangaSettings.readWindowsConfig()
+    : await sendNativeMessage({ action: 'readMangaConfig' });
   if (!response.success || !response.config || typeof response.config !== 'object'
     || Array.isArray(response.config)) {
     throw new Error(response.error || '没有统一漫画翻译配置；请先导入配置文件或读取本机配置');
   }
-  await storageSet({ mangaTranslatorConfig: response.config });
+  await storageSet({ [key]: response.config });
   return response.config;
 }
 
@@ -498,7 +517,7 @@ async function waitForMangaBackendIdle(backend, deadline) {
 }
 
 async function applyMangaTranslatorConfig(backend) {
-  const savedConfig = await getMangaTranslatorConfig();
+  const savedConfig = await getMangaTranslatorConfig(backend.mode);
   // Cloud translation must not inherit a local CPU-only preference. Keep the
   // saved config untouched so switching back to local mode preserves it.
   const config = backend.mode === 'aigate'
@@ -531,7 +550,7 @@ async function applyMangaTranslatorConfig(backend) {
     if (backend.mode === 'aigate') {
       mangaAigatePageProgressVersion = backend.pageProgressVersion;
       mangaAigateReadyEndpoint = backend.endpoint;
-    } else {
+    } else if (backend.mode === 'local') {
       mangaBackendPageProgressVersion = backend.pageProgressVersion;
     }
     while (true) {
@@ -583,12 +602,20 @@ async function rememberMangaTask(sourceUrl, taskId, imageCount) {
 
 async function getMangaCache(taskId, sourceUrl, imageUrls, requestedOutputFolder = '') {
   if (!taskId) return { success: true, found: false, pages: [] };
-  const outputFolder = String(requestedOutputFolder || await getMangaOutputFolder()).trim();
+  const mode = mangaSettings.normalizeMode((await storageGet(['mangaBackendMode'])).mangaBackendMode);
+  const outputFolder = String(requestedOutputFolder || await getMangaOutputFolder(mode)).trim();
+  const endpoint = mode === 'windows' ? mangaSettings.windowsEndpoint : MANGA_BACKEND_ENDPOINT;
   const sourceKey = normaliseMangaSourceUrl(sourceUrl);
   const stored = await storageGet(['mangaTaskMap']);
   const existingTask = stored.mangaTaskMap?.[sourceKey]?.taskId || '';
   await rememberMangaTask(sourceUrl, taskId, imageUrls.length);
-  if (!(await mangaBackendReady())) {
+  if (mode === 'windows') {
+    try {
+      await mangaSettings.fetchWindowsInfo();
+    } catch {
+      return { success: true, found: false, pages: [], backendUnavailable: true };
+    }
+  } else if (!(await mangaBackendReady())) {
     // The browser map is only a fast path. Older tasks, imported-page tasks,
     // and mappings lost during extension updates can still have a valid disk
     // manifest, so probe the selected output directory before giving up.
@@ -617,7 +644,7 @@ async function getMangaCache(taskId, sourceUrl, imageUrls, requestedOutputFolder
     sourceUrl: normaliseMangaSourceUrl(sourceUrl),
   });
   const response = await fetch(
-    `${MANGA_BACKEND_ENDPOINT}/cache/task/${encodeURIComponent(taskId)}/manifest?${query.toString()}`,
+    `${endpoint}/cache/task/${encodeURIComponent(taskId)}/manifest?${query.toString()}`,
     { cache: 'no-store' },
   );
   if (!response.ok) throw new Error(`读取翻译缓存失败（HTTP ${response.status}）`);
@@ -629,14 +656,17 @@ async function getMangaCache(taskId, sourceUrl, imageUrls, requestedOutputFolder
 }
 
 async function getMangaCachedImage(taskId, pageIndex, sourceUrl = '', requestedOutputFolder = '') {
-  const outputFolder = String(requestedOutputFolder || await getMangaOutputFolder()).trim();
-  await ensureMangaBackend(outputFolder);
+  const mode = mangaSettings.normalizeMode((await storageGet(['mangaBackendMode'])).mangaBackendMode);
+  const outputFolder = String(requestedOutputFolder || await getMangaOutputFolder(mode)).trim();
+  const endpoint = mode === 'windows' ? mangaSettings.windowsEndpoint : MANGA_BACKEND_ENDPOINT;
+  if (mode === 'windows') await mangaSettings.fetchWindowsInfo();
+  else await ensureMangaBackend(outputFolder);
   const query = new URLSearchParams({
     outputFolder,
     sourceUrl: normaliseMangaSourceUrl(sourceUrl),
   });
   const response = await fetch(
-    `${MANGA_BACKEND_ENDPOINT}/cache/task/${encodeURIComponent(taskId)}/image/${encodeURIComponent(pageIndex)}?${query.toString()}`,
+    `${endpoint}/cache/task/${encodeURIComponent(taskId)}/image/${encodeURIComponent(pageIndex)}?${query.toString()}`,
     { cache: 'no-store' },
   );
   if (!response.ok) throw new Error(`读取缓存图片失败（HTTP ${response.status}）`);
@@ -811,9 +841,9 @@ function postMangaBatchEvent(port, event) {
 }
 
 async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId, port) {
-  const outputFolder = await getMangaOutputFolder();
   await rememberMangaTask(sourceUrl, taskId, entries.length);
-  const backend = await ensureMangaTranslationBackend(outputFolder, { reloadLocalConfig: false });
+  const backend = await ensureMangaTranslationBackend({ reloadLocalConfig: false });
+  const outputFolder = await getMangaOutputFolder(backend.mode);
   const appliedConfig = await applyMangaTranslatorConfig(backend);
   let progressSequence = 0;
   const pageIndexes = new Set(entries.map(entry => Number(entry.pageIndex)));
@@ -914,7 +944,7 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
         taskId,
         runId,
         sourceUrl: normaliseMangaSourceUrl(sourceUrl),
-        outputFolder: backend.mode === 'local'
+        outputFolder: backend.mode !== 'aigate'
           ? (outputFolder || undefined)
           : MANGA_AIGATE_TEMP_OUTPUT_FOLDER,
         configRevision: appliedConfig.revision,
@@ -1006,13 +1036,13 @@ async function translateMangaImageInBackground(url, filename, options = {}) {
     throw new Error('只支持翻译 HTTP/HTTPS 图片');
   }
 
-  const outputFolder = await getMangaOutputFolder();
   if (options.sourceUrl && options.taskId) {
     await rememberMangaTask(options.sourceUrl, options.taskId, 1);
   }
-  const backend = await ensureMangaTranslationBackend(outputFolder, {
+  const backend = await ensureMangaTranslationBackend({
     reloadLocalConfig: false,
   });
+  const outputFolder = await getMangaOutputFolder(backend.mode);
   const appliedConfig = await applyMangaTranslatorConfig(backend);
   const sourceResponse = await fetch(url, { credentials: 'omit', cache: 'no-store' });
   if (!sourceResponse.ok) {
@@ -1031,7 +1061,7 @@ async function translateMangaImageInBackground(url, filename, options = {}) {
       taskId: options.taskId || '',
       pageIndex: Number.isInteger(options.pageIndex) ? options.pageIndex : undefined,
       sourceUrl: normaliseMangaSourceUrl(options.sourceUrl || ''),
-      outputFolder: backend.mode === 'local'
+      outputFolder: backend.mode !== 'aigate'
         ? (outputFolder || undefined)
         : MANGA_AIGATE_TEMP_OUTPUT_FOLDER,
       configRevision: appliedConfig.revision,
@@ -1574,16 +1604,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === 'prepareMangaTranslation') {
-    Promise.all([
-      getMangaOutputFolder(),
-      storageGet(['batch_size']),
-    ])
-      .then(async ([outputFolder, pluginSettings]) => {
+    storageGet(['batch_size'])
+      .then(async pluginSettings => {
         const configuredBatchSize = Number(pluginSettings.batch_size);
         const pluginBatchSize = Number.isFinite(configuredBatchSize)
           ? Math.max(1, Math.trunc(configuredBatchSize))
           : MANGA_DEFAULT_BATCH_SIZE;
-        const backend = await ensureMangaTranslationBackend(outputFolder, {
+        const backend = await ensureMangaTranslationBackend({
           reloadLocalConfig: false,
           verifyCloud: true,
         });
@@ -1601,11 +1628,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   if (request.action === 'applyMangaTranslatorConfig') {
     (async () => {
-      const outputFolder = await getMangaOutputFolder();
-      const backend = await ensureMangaTranslationBackend(outputFolder, {
+      const backend = await ensureMangaTranslationBackend({
         reloadLocalConfig: request.reloadLocalConfig !== false,
         verifyCloud: true,
       });
+      if (request.backend && request.backend !== backend.mode) {
+        throw new Error(chrome.i18n.getMessage('mangaSelectionChanged'));
+      }
       const result = await applyMangaTranslatorConfig(backend);
       sendResponse({
         success: true,
