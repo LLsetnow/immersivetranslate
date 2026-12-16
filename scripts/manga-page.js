@@ -532,7 +532,6 @@
       const response = await fetch(entry.url, {
         credentials: 'include',
         cache: 'force-cache',
-        referrer: location.href,
         signal: controller.signal,
       });
       if (response.ok) {
