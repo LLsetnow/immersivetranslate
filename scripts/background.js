@@ -312,7 +312,7 @@ function pruneMangaPrefetchCache() {
   }
 }
 
-const MANGA_SOURCE_FETCH_TIMEOUT_MS = 12000;
+const MANGA_SOURCE_FETCH_TIMEOUT_MS = 45000;
 const MANGA_SOURCE_DOWNLOAD_CONCURRENCY = 4;
 
 function base64ToBlob(base64, mimeType = 'image/webp') {
@@ -354,8 +354,8 @@ async function readValidImageBlob(response) {
 
 async function fetchMangaSourceBlobFresh(url) {
   const attempts = [
-    { credentials: 'include', cache: 'force-cache' },
     { credentials: 'omit', cache: 'force-cache' },
+    { credentials: 'include', cache: 'force-cache' },
     { credentials: 'omit', cache: 'no-store' },
   ];
   let lastError = null;
@@ -365,6 +365,8 @@ async function fetchMangaSourceBlobFresh(url) {
       return await readValidImageBlob(response);
     } catch (error) {
       lastError = error;
+      // Do not burn another 45s retrying when the network itself timed out.
+      if (String(error?.message || '').includes('超时')) break;
     }
   }
   let host = '';
