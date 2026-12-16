@@ -1023,6 +1023,13 @@
         for (let offset = 0; offset < entries.length; offset += pluginBatchSize) {
           while (state.paused && state.running) await sleep(120);
           const batch = entries.slice(offset, offset + pluginBatchSize);
+          const nextBatchUrls = entries
+            .slice(offset + pluginBatchSize, offset + pluginBatchSize * 2)
+            .map(entry => entry?.url)
+            .filter(Boolean);
+          if (nextBatchUrls.length) {
+            void sendMessage({ action: 'prefetchMangaImages', urls: nextBatchUrls }).catch(() => {});
+          }
           let pendingEntries = batch;
 
           for (let attempt = 0; attempt < 3 && pendingEntries.length; attempt += 1) {
@@ -2370,6 +2377,18 @@
           && !state.cacheRestorePending.has(entry)
         ));
       if (!batch.length) continue;
+      const nextBatchUrls = entries
+        .slice(offset + pluginBatchSize, offset + pluginBatchSize * 2)
+        .filter(entry => (
+          entry
+          && entry.completed !== true
+          && !state.cacheRestorePending.has(entry)
+          && entry.url
+        ))
+        .map(entry => entry.url);
+      if (nextBatchUrls.length) {
+        void sendMessage({ action: 'prefetchMangaImages', urls: nextBatchUrls }).catch(() => {});
+      }
       const firstIndex = state.entries.indexOf(batch[0]);
       const lastIndex = state.entries.indexOf(batch[batch.length - 1]);
       setStatus(

@@ -270,13 +270,127 @@ const MANGA_DEFAULT_BATCH_SIZE = 10;
 let mangaBackendReadyUntil = 0;
 let mangaBackendProbePromise = null;
 let mangaBackendPageProgressVersion = 0;
+let mangaBackendInfoCache = null;
 let mangaAigateReadyUntil = 0;
 let mangaAigateReadyEndpoint = '';
 let mangaAigatePageProgressVersion = 0;
+let mangaAigateInfoCache = null;
 let mangaWindowsReadyUntil = 0;
 let mangaWindowsInfoCache = null;
 let mangaWindowsProbePromise = null;
+let mangaAppliedConfigCache = null;
+const MANGA_APPLIED_CONFIG_TTL_MS = 60000;
+const MANGA_PREFETCH_TTL_MS = 120000;
+const MANGA_PREFETCH_MAX_BYTES = 64 * 1024 * 1024;
+const mangaSourcePrefetchCache = new Map();
+const mangaSourcePrefetchInFlight = new Map();
+let mangaSourcePrefetchBytes = 0;
 const MANGA_NATIVE_HOST_NAME = 'com.timecyber.immersivetranslate.manga_backend';
+
+function extractMangaBackendCapabilities(info) {
+  return {
+    pageProgressVersion: Number(info?.pageProgressVersion) || 0,
+    batchMultipartUpload: Boolean(info?.batchMultipartUpload),
+    batchBinaryStreamVersion: Number(info?.batchBinaryStreamVersion) || 0,
+    startedAt: Number(info?.startedAt) || 0,
+  };
+}
+
+function pruneMangaPrefetchCache() {
+  const now = Date.now();
+  for (const [url, item] of mangaSourcePrefetchCache.entries()) {
+    if (now - item.fetchedAt > MANGA_PREFETCH_TTL_MS) {
+      mangaSourcePrefetchBytes = Math.max(0, mangaSourcePrefetchBytes - item.size);
+      mangaSourcePrefetchCache.delete(url);
+    }
+  }
+  while (mangaSourcePrefetchBytes > MANGA_PREFETCH_MAX_BYTES && mangaSourcePrefetchCache.size) {
+    const oldestKey = mangaSourcePrefetchCache.keys().next().value;
+    const oldest = mangaSourcePrefetchCache.get(oldestKey);
+    mangaSourcePrefetchCache.delete(oldestKey);
+    mangaSourcePrefetchBytes = Math.max(0, mangaSourcePrefetchBytes - (oldest?.size || 0));
+  }
+}
+
+async function fetchMangaSourceBlobFresh(url) {
+  let response = null;
+  try {
+    response = await fetch(url, { credentials: 'omit', cache: 'force-cache' });
+    if (response.ok) {
+      const blob = await response.blob();
+      if (blob.size) return blob;
+    }
+  } catch {
+    // Fall through to uncached network fetch.
+  }
+  response = await fetch(url, { credentials: 'omit', cache: 'no-store' });
+  if (!response.ok) throw new Error(`下载原图失败（HTTP ${response.status}）`);
+  const blob = await response.blob();
+  if (!blob.size) throw new Error('下载到空图片');
+  return blob;
+}
+
+async function fetchMangaSourceBlob(url, { consumePrefetch = true } = {}) {
+  if (!/^https?:\/\//i.test(url)) throw new Error('图片地址不是 HTTP/HTTPS');
+  pruneMangaPrefetchCache();
+  const cached = mangaSourcePrefetchCache.get(url);
+  if (cached) {
+    if (consumePrefetch) {
+      mangaSourcePrefetchCache.delete(url);
+      mangaSourcePrefetchBytes = Math.max(0, mangaSourcePrefetchBytes - cached.size);
+    }
+    return cached.blob;
+  }
+  const inFlight = mangaSourcePrefetchInFlight.get(url);
+  if (inFlight) {
+    const blob = await inFlight;
+    if (consumePrefetch) {
+      const entry = mangaSourcePrefetchCache.get(url);
+      if (entry) {
+        mangaSourcePrefetchCache.delete(url);
+        mangaSourcePrefetchBytes = Math.max(0, mangaSourcePrefetchBytes - entry.size);
+      }
+    }
+    return blob;
+  }
+  return fetchMangaSourceBlobFresh(url);
+}
+
+function prefetchMangaImagesInBackground(urls) {
+  if (!Array.isArray(urls) || !urls.length) return;
+  pruneMangaPrefetchCache();
+  const queue = urls
+    .filter(url => typeof url === 'string' && /^https?:\/\//i.test(url))
+    .filter(url => !mangaSourcePrefetchCache.has(url) && !mangaSourcePrefetchInFlight.has(url));
+  if (!queue.length) return;
+
+  const concurrency = Math.min(6, queue.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < queue.length) {
+      const url = queue[cursor++];
+      if (mangaSourcePrefetchCache.has(url) || mangaSourcePrefetchInFlight.has(url)) continue;
+      const task = (async () => {
+        const blob = await fetchMangaSourceBlobFresh(url);
+        if (blob.size <= MANGA_PREFETCH_MAX_BYTES / 2) {
+          mangaSourcePrefetchCache.set(url, { blob, size: blob.size, fetchedAt: Date.now() });
+          mangaSourcePrefetchBytes += blob.size;
+          pruneMangaPrefetchCache();
+        }
+        return blob;
+      })();
+      mangaSourcePrefetchInFlight.set(url, task);
+      try {
+        await task;
+      } catch {
+        // Prefetch failures are non-fatal; actual batch fetch will surface errors if needed.
+      } finally {
+        mangaSourcePrefetchInFlight.delete(url);
+      }
+    }
+  };
+  for (let i = 0; i < concurrency; i += 1) void worker();
+}
 
 async function ensureWindowsBackendInfo(force = false) {
   if (!force && mangaWindowsInfoCache && Date.now() < mangaWindowsReadyUntil) {
@@ -329,6 +443,7 @@ async function mangaBackendReady(force = false) {
       if (ready) {
         mangaBackendReadyUntil = Date.now() + MANGA_BACKEND_READY_TTL_MS;
         mangaBackendPageProgressVersion = Number(info?.pageProgressVersion) || 0;
+        mangaBackendInfoCache = info;
       }
       return ready;
     } catch {
@@ -407,11 +522,11 @@ async function ensureMangaTranslationBackend(options = {}) {
   if (backend.mode === 'windows') {
     let info;
     try {
-      info = await mangaSettings.fetchWindowsInfo();
+      info = await ensureWindowsBackendInfo(Boolean(options.verifyCloud));
     } catch (error) {
       throw new Error(chrome.i18n.getMessage('mangaWindowsUnavailable', error.message));
     }
-    return { ...backend, pageProgressVersion: Number(info.pageProgressVersion) || 0 };
+    return { ...backend, ...extractMangaBackendCapabilities(info) };
   }
   const localOutputFolder = await getMangaOutputFolder(backend.mode);
   await ensureMangaBackend(localOutputFolder);
@@ -422,16 +537,25 @@ async function ensureMangaTranslationBackend(options = {}) {
       if (!(await mangaBackendReady(true))) throw new Error('本地翻译后端共享接口不可用');
     }
     if (options.reloadLocalConfig) await reloadMangaBackendConfig();
-    return { ...backend, pageProgressVersion: mangaBackendPageProgressVersion };
+    return {
+      ...backend,
+      ...extractMangaBackendCapabilities(mangaBackendInfoCache),
+      pageProgressVersion: mangaBackendPageProgressVersion,
+    };
   }
   if (options.reloadLocalConfig) await reloadMangaBackendConfig();
   if (mangaAigateReadyEndpoint !== backend.endpoint) {
     mangaAigateReadyUntil = 0;
     mangaAigatePageProgressVersion = 0;
+    mangaAigateInfoCache = null;
     mangaAigateReadyEndpoint = backend.endpoint;
   }
   if (!options.verifyCloud && Date.now() < mangaAigateReadyUntil) {
-    return { ...backend, pageProgressVersion: mangaAigatePageProgressVersion };
+    return {
+      ...backend,
+      ...extractMangaBackendCapabilities(mangaAigateInfoCache),
+      pageProgressVersion: mangaAigatePageProgressVersion,
+    };
   }
   mangaAigateReadyUntil = 0;
 
@@ -454,7 +578,8 @@ async function ensureMangaTranslationBackend(options = {}) {
   }
   mangaAigateReadyUntil = Date.now() + MANGA_BACKEND_READY_TTL_MS;
   mangaAigatePageProgressVersion = Number(info?.pageProgressVersion) || 0;
-  return { ...backend, pageProgressVersion: mangaAigatePageProgressVersion };
+  mangaAigateInfoCache = info;
+  return { ...backend, ...extractMangaBackendCapabilities(info) };
 }
 
 async function saveMangaTranslationLocally({
@@ -542,7 +667,7 @@ async function waitForMangaBackendIdle(backend, deadline) {
   throw new Error(`等待翻译后端空闲超时${activeJob}`);
 }
 
-async function applyMangaTranslatorConfig(backend) {
+async function applyMangaTranslatorConfig(backend, { force = false } = {}) {
   const savedConfig = await getMangaTranslatorConfig(backend.mode);
   // Cloud translation must not inherit a local CPU-only preference. Keep the
   // saved config untouched so switching back to local mode preserves it.
@@ -556,10 +681,27 @@ async function applyMangaTranslatorConfig(backend) {
     config.cli.use_gpu = true;
     config.cli.disable_onnx_gpu = false;
   }
+  const configKey = JSON.stringify(config);
+  if (!force
+    && mangaAppliedConfigCache
+    && mangaAppliedConfigCache.endpoint === backend.endpoint
+    && mangaAppliedConfigCache.mode === backend.mode
+    && mangaAppliedConfigCache.configKey === configKey
+    && (!backend.startedAt || mangaAppliedConfigCache.startedAt === backend.startedAt)
+    && Date.now() < mangaAppliedConfigCache.expiresAt) {
+    Object.assign(backend, mangaAppliedConfigCache.capabilities);
+    return {
+      success: true,
+      changed: false,
+      revision: mangaAppliedConfigCache.revision,
+      persisted: false,
+    };
+  }
   let response;
   const applyDeadline = Date.now() + 10 * 60 * 1000;
   let busyRetries = 0;
   let gatewayTimeoutRetried = false;
+  let capabilities = null;
   try {
     const infoResponse = await fetch(`${backend.endpoint}/backend_info`, {
       headers: backend.mode === 'aigate' ? { 'X-Nonce': backend.nonce } : {},
@@ -572,12 +714,18 @@ async function applyMangaTranslatorConfig(backend) {
     if (Number(backendInfo?.configApiVersion) < 2) {
       throw new Error('当前翻译服务不支持插件独立配置，会写入 App config.json；请更新 manga-translator-ui 并重启共享服务');
     }
-    backend.pageProgressVersion = Number(backendInfo?.pageProgressVersion) || 0;
+    capabilities = extractMangaBackendCapabilities(backendInfo);
+    Object.assign(backend, capabilities);
     if (backend.mode === 'aigate') {
       mangaAigatePageProgressVersion = backend.pageProgressVersion;
+      mangaAigateInfoCache = backendInfo;
       mangaAigateReadyEndpoint = backend.endpoint;
     } else if (backend.mode === 'local') {
       mangaBackendPageProgressVersion = backend.pageProgressVersion;
+      mangaBackendInfoCache = backendInfo;
+    } else if (backend.mode === 'windows') {
+      mangaWindowsInfoCache = backendInfo;
+      mangaWindowsReadyUntil = Date.now() + MANGA_BACKEND_READY_TTL_MS;
     }
     while (true) {
       response = await fetch(`${backend.endpoint}/config/apply`, {
@@ -598,9 +746,11 @@ async function applyMangaTranslatorConfig(backend) {
       await waitForMangaBackendIdle(backend, applyDeadline);
     }
   } catch (error) {
+    mangaAppliedConfigCache = null;
     throw new Error(`发送漫画翻译配置失败：${error.message || error}`);
   }
   if (!response.ok) {
+    mangaAppliedConfigCache = null;
     const detail = await response.text();
     if (response.status === 404) {
       throw new Error('当前 manga-translator-ui 服务不支持统一配置接口，请更新本地/云端项目并重启共享服务');
@@ -609,6 +759,15 @@ async function applyMangaTranslatorConfig(backend) {
   }
   const result = await response.json();
   if (!result.success || !result.revision) throw new Error('翻译后端没有确认配置版本');
+  mangaAppliedConfigCache = {
+    endpoint: backend.endpoint,
+    mode: backend.mode,
+    configKey,
+    startedAt: capabilities?.startedAt || backend.startedAt || 0,
+    capabilities: capabilities || extractMangaBackendCapabilities(backend),
+    revision: result.revision,
+    expiresAt: Date.now() + MANGA_APPLIED_CONFIG_TTL_MS,
+  };
   return result;
 }
 
@@ -732,37 +891,117 @@ function arrayBufferToBase64(arrayBuffer) {
   return btoa(binary);
 }
 
+function createFrameStreamBuffer() {
+  const chunks = [];
+  let headOffset = 0;
+  let totalLength = 0;
+
+  function push(chunk) {
+    if (!chunk || !chunk.byteLength) return;
+    chunks.push(chunk);
+    totalLength += chunk.byteLength;
+  }
+
+  function readUint8At(index) {
+    let remaining = index + headOffset;
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i];
+      if (remaining < chunk.byteLength) return chunk[remaining];
+      remaining -= chunk.byteLength;
+    }
+    return 0;
+  }
+
+  function peekHeader() {
+    if (totalLength < 5) return null;
+    const status = readUint8At(0);
+    const length = (readUint8At(1) * 0x1000000)
+      + (readUint8At(2) * 0x10000)
+      + (readUint8At(3) * 0x100)
+      + readUint8At(4);
+    return { status, length };
+  }
+
+  function skip(count) {
+    let remaining = count;
+    totalLength -= count;
+    while (remaining > 0 && chunks.length) {
+      const available = chunks[0].byteLength - headOffset;
+      if (remaining < available) {
+        headOffset += remaining;
+        remaining = 0;
+      } else {
+        remaining -= available;
+        chunks.shift();
+        headOffset = 0;
+      }
+    }
+  }
+
+  function take(count) {
+    if (count === 0) return new Uint8Array(0);
+    if (chunks.length && (chunks[0].byteLength - headOffset) >= count) {
+      const slice = chunks[0].subarray(headOffset, headOffset + count);
+      const copy = new Uint8Array(count);
+      copy.set(slice);
+      skip(count);
+      return copy;
+    }
+    const out = new Uint8Array(count);
+    let written = 0;
+    while (written < count && chunks.length) {
+      const chunk = chunks[0];
+      const available = chunk.byteLength - headOffset;
+      const toCopy = Math.min(available, count - written);
+      out.set(chunk.subarray(headOffset, headOffset + toCopy), written);
+      written += toCopy;
+      if (toCopy === available) {
+        chunks.shift();
+        headOffset = 0;
+      } else {
+        headOffset += toCopy;
+      }
+    }
+    totalLength -= count;
+    return out;
+  }
+
+  function consumeFrame(length) {
+    skip(5);
+    return take(length);
+  }
+
+  return {
+    push,
+    peekHeader,
+    consumeFrame,
+    get byteLength() {
+      return totalLength;
+    },
+  };
+}
+
 async function readMangaImageStream(response) {
   if (!response.body || typeof response.body.getReader !== 'function') {
     throw new Error('浏览器不支持读取翻译流');
   }
   const reader = response.body.getReader();
-  let buffer = new Uint8Array(0);
+  const buffer = createFrameStreamBuffer();
   let resultBytes = null;
-
-  function append(left, right) {
-    const merged = new Uint8Array(left.byteLength + right.byteLength);
-    merged.set(left);
-    merged.set(right, left.byteLength);
-    return merged;
-  }
 
   while (true) {
     const { value, done } = await reader.read();
-    if (value && value.byteLength) buffer = append(buffer, value);
+    if (value && value.byteLength) buffer.push(value);
 
-    while (buffer.byteLength >= 5) {
-      const status = buffer[0];
-      const length = (buffer[1] * 0x1000000)
-        + (buffer[2] * 0x10000)
-        + (buffer[3] * 0x100)
-        + buffer[4];
+    while (true) {
+      const header = buffer.peekHeader();
+      if (!header) break;
+      const { status, length } = header;
       if (length > 256 * 1024 * 1024) {
         throw new Error('翻译后端返回了过大的图片帧');
       }
       if (buffer.byteLength < 5 + length) break;
-      const payload = buffer.slice(5, 5 + length);
-      buffer = buffer.slice(5 + length);
+      const payload = buffer.consumeFrame(length);
 
       if (status === 0) {
         resultBytes = payload;
@@ -787,36 +1026,39 @@ async function readMangaBatchStream(response, onEvent) {
     throw new Error('浏览器不支持读取批量翻译流');
   }
   const reader = response.body.getReader();
-  let buffer = new Uint8Array(0);
+  const buffer = createFrameStreamBuffer();
   let receivedDone = false;
   let terminalError = '';
 
-  function append(left, right) {
-    const merged = new Uint8Array(left.byteLength + right.byteLength);
-    merged.set(left);
-    merged.set(right, left.byteLength);
-    return merged;
-  }
-
   while (true) {
     const { value, done } = await reader.read();
-    if (value && value.byteLength) buffer = append(buffer, value);
+    if (value && value.byteLength) buffer.push(value);
 
-    while (buffer.byteLength >= 5) {
-      const status = buffer[0];
-      const length = (buffer[1] * 0x1000000)
-        + (buffer[2] * 0x10000)
-        + (buffer[3] * 0x100)
-        + buffer[4];
+    while (true) {
+      const header = buffer.peekHeader();
+      if (!header) break;
+      const { status, length } = header;
       if (length > 256 * 1024 * 1024) {
         throw new Error('翻译后端返回了过大的批量帧');
       }
       if (buffer.byteLength < 5 + length) break;
-      const payload = buffer.slice(5, 5 + length);
-      buffer = buffer.slice(5 + length);
+      const payload = buffer.consumeFrame(length);
 
       if (status === 1) {
         await onEvent({ type: 'progress', text: new TextDecoder().decode(payload) });
+      } else if (status === 4) {
+        if (payload.byteLength < 4) throw new Error('翻译后端返回了无效的二进制结果帧');
+        const metaLen = (payload[0] * 0x1000000)
+          + (payload[1] * 0x10000)
+          + (payload[2] * 0x100)
+          + payload[3];
+        if (metaLen <= 0 || 4 + metaLen > payload.byteLength) {
+          throw new Error('翻译后端返回了损坏的二进制结果帧头');
+        }
+        const meta = decodeStreamJson(payload.subarray(4, 4 + metaLen));
+        if (!meta) throw new Error('翻译后端返回了无效的二进制结果元数据');
+        const binaryData = payload.subarray(4 + metaLen);
+        await onEvent({ ...meta, binaryData });
       } else if (status === 0 || status === 2 || status === 3) {
         const event = decodeStreamJson(payload);
         if (!event) throw new Error('翻译后端返回了无效的批量事件');
@@ -866,10 +1108,14 @@ function postMangaBatchEvent(port, event) {
     return postMangaBatchMessage(port, { action: 'mangaBatchPageProgress', ...event });
   }
   if (event.type === 'result') {
+    const { binaryData, ...rest } = event;
+    const data = typeof rest.data === 'string'
+      ? rest.data
+      : (binaryData ? arrayBufferToBase64(binaryData) : '');
     return postMangaBatchMessage(port, {
       action: 'mangaBatchImage',
-      ...event,
-      data: event.data,
+      ...rest,
+      data,
       encoding: 'base64',
     });
   }
@@ -889,7 +1135,7 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
   await rememberMangaTask(sourceUrl, taskId, entries.length);
   const backend = await ensureMangaTranslationBackend({ reloadLocalConfig: false });
   const outputFolder = await getMangaOutputFolder(backend.mode);
-  const appliedConfig = await applyMangaTranslatorConfig(backend);
+  let appliedConfig = await applyMangaTranslatorConfig(backend);
   let progressSequence = 0;
   const pageIndexes = new Set(entries.map(entry => Number(entry.pageIndex)));
   const postEvent = event => postMangaBatchEvent(port, {
@@ -925,15 +1171,21 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
     throw new Error('漫画翻译页面已离开，停止回传批量结果');
   }
 
+  const useMultipart = Boolean(backend.batchMultipartUpload);
+  const useBinaryResults = Number(backend.batchBinaryStreamVersion) >= 1;
+
   const fetched = await Promise.all(entries.map(async entry => {
     emitPageProgress(entry.pageIndex, 'prepare', 'running', 'download');
     try {
-      if (!/^https?:\/\//i.test(entry.url)) throw new Error('图片地址不是 HTTP/HTTPS');
-      const response = await fetch(entry.url, { credentials: 'omit', cache: 'no-store' });
-      if (!response.ok) throw new Error(`下载原图失败（HTTP ${response.status}）`);
-      const blob = await response.blob();
-      if (!blob.size) throw new Error('下载到空图片');
+      const blob = await fetchMangaSourceBlob(entry.url);
       emitPageProgress(entry.pageIndex, 'prepare', 'running', 'submit');
+      if (useMultipart) {
+        return {
+          ok: true,
+          entry,
+          blob,
+        };
+      }
       return {
         ok: true,
         entry,
@@ -949,6 +1201,7 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
   fetched.forEach(item => {
     if (item.ok) {
       validEntries.push({
+        blob: item.blob,
         image: item.image,
         filename: item.entry.filename,
         imageUrl: item.entry.url,
@@ -979,27 +1232,70 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
     return;
   }
 
-  validEntries.forEach(entry => emitPageProgress(entry.pageIndex, 'prepare', 'running', 'submitting'));
-  let response;
-  try {
-    response = await fetch(`${backend.endpoint}/execute_image/batch_translate`, {
-      method: 'POST',
+  const buildBatchRequest = revision => {
+    const commonMeta = {
+      taskId,
+      runId,
+      sourceUrl: normaliseMangaSourceUrl(sourceUrl),
+      outputFolder: backend.mode !== 'aigate'
+        ? (outputFolder || undefined)
+        : MANGA_AIGATE_TEMP_OUTPUT_FOLDER,
+      configRevision: revision,
+      ...(useBinaryResults ? { binaryResults: true } : {}),
+    };
+    const headers = backend.mode === 'aigate' ? { 'X-Nonce': backend.nonce } : {};
+    if (useMultipart) {
+      const formData = new FormData();
+      const metaImages = validEntries.map((entry, idx) => ({
+        fileField: `file_${idx}`,
+        filename: entry.filename,
+        imageUrl: entry.imageUrl,
+        pageIndex: entry.pageIndex,
+      }));
+      formData.append('meta', JSON.stringify({ ...commonMeta, images: metaImages }));
+      validEntries.forEach((entry, idx) => {
+        formData.append(`file_${idx}`, entry.blob, entry.filename || `page-${idx + 1}.img`);
+      });
+      return { body: formData, headers };
+    }
+    return {
       body: JSON.stringify({
-        images: validEntries,
-        taskId,
-        runId,
-        sourceUrl: normaliseMangaSourceUrl(sourceUrl),
-        outputFolder: backend.mode !== 'aigate'
-          ? (outputFolder || undefined)
-          : MANGA_AIGATE_TEMP_OUTPUT_FOLDER,
-        configRevision: appliedConfig.revision,
+        ...commonMeta,
+        images: validEntries.map(entry => ({
+          image: entry.image,
+          filename: entry.filename,
+          imageUrl: entry.imageUrl,
+          pageIndex: entry.pageIndex,
+        })),
       }),
       headers: {
         'Content-Type': 'application/json',
-        ...(backend.mode === 'aigate' ? { 'X-Nonce': backend.nonce } : {}),
+        ...headers,
       },
+    };
+  };
+
+  validEntries.forEach(entry => emitPageProgress(entry.pageIndex, 'prepare', 'running', 'submitting'));
+  let response;
+  try {
+    let reqInit = buildBatchRequest(appliedConfig.revision);
+    response = await fetch(`${backend.endpoint}/execute_image/batch_translate`, {
+      method: 'POST',
+      body: reqInit.body,
+      headers: reqInit.headers,
       cache: 'no-store',
     });
+    if (response.status === 409) {
+      mangaAppliedConfigCache = null;
+      appliedConfig = await applyMangaTranslatorConfig(backend, { force: true });
+      reqInit = buildBatchRequest(appliedConfig.revision);
+      response = await fetch(`${backend.endpoint}/execute_image/batch_translate`, {
+        method: 'POST',
+        body: reqInit.body,
+        headers: reqInit.headers,
+        cache: 'no-store',
+      });
+    }
   } catch (error) {
     validEntries.forEach(entry => emitPageProgress(entry.pageIndex, 'prepare', 'error', 'submit', error.message || String(error)));
     throw error;
@@ -1040,7 +1336,7 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
             sourceUrl,
             imageUrl: validEntries.find(entry => entry.pageIndex === pageIndex)?.imageUrl || '',
             filename: event.filename,
-            imageBytes: event.data,
+            imageBytes: event.binaryData || event.data,
             outputFolder,
           });
           if (!saved?.success) throw new Error(saved?.error || '本地缓存接口未确认保存翻译结果');
@@ -1053,6 +1349,7 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
         event.error = error.message || String(error);
         event.stage = 'local-save';
         delete event.data;
+        delete event.binaryData;
       }
     }
     if (event.type === 'skipped') {
@@ -1089,12 +1386,7 @@ async function translateMangaImageInBackground(url, filename, options = {}) {
   });
   const outputFolder = await getMangaOutputFolder(backend.mode);
   const appliedConfig = await applyMangaTranslatorConfig(backend);
-  const sourceResponse = await fetch(url, { credentials: 'omit', cache: 'no-store' });
-  if (!sourceResponse.ok) {
-    throw new Error(`下载原图失败（HTTP ${sourceResponse.status}）`);
-  }
-  const sourceBlob = await sourceResponse.blob();
-  if (!sourceBlob.size) throw new Error('下载到空图片');
+  const sourceBlob = await fetchMangaSourceBlob(url);
 
   const imageBase64 = arrayBufferToBase64(await sourceBlob.arrayBuffer());
   const response = await fetch(`${backend.endpoint}/execute_image/translate`, {
@@ -1680,7 +1972,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       if (request.backend && request.backend !== backend.mode) {
         throw new Error(chrome.i18n.getMessage('mangaSelectionChanged'));
       }
-      const result = await applyMangaTranslatorConfig(backend);
+      const result = await applyMangaTranslatorConfig(backend, { force: true });
       sendResponse({
         success: true,
         backend: backend.mode,
@@ -1690,6 +1982,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       });
     })().catch(error => sendResponse({ success: false, error: error.message || String(error) }));
     return true;
+  }
+
+  if (request.action === 'prefetchMangaImages') {
+    prefetchMangaImagesInBackground(request.urls);
+    sendResponse({ success: true });
+    return false;
   }
 
   if (request.action === 'getMangaCache') {
