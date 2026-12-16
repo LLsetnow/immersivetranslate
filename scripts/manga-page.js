@@ -512,6 +512,87 @@
     });
   }
 
+  function arrayBufferToBase64(arrayBuffer) {
+    const bytes = new Uint8Array(arrayBuffer);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  async function capturePageEntrySource(entry) {
+    if (!entry?.url || !/^https?:\/\//i.test(entry.url)) return null;
+    // 1. Fetch from content-script context first: inherits page Referer, cookies,
+    // and Firefox/Zen cache partition (while MV2 host_permissions bypass CORS).
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(entry.url, {
+        credentials: 'include',
+        cache: 'force-cache',
+        referrer: location.href,
+        signal: controller.signal,
+      });
+      if (response.ok) {
+        const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.includes('text/html') && !contentType.includes('application/xhtml')) {
+          const blob = await response.blob();
+          if (blob.size > 0) {
+            return {
+              prefetchedData: arrayBufferToBase64(await blob.arrayBuffer()),
+              prefetchedMime: blob.type || 'image/webp',
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through to rendered <img> canvas capture or background fetch.
+    } finally {
+      window.clearTimeout(timer);
+    }
+
+    // 2. Fallback: capture already-decoded pixels from the live <img> element (0 network).
+    try {
+      const el = resolveLiveImageElement(entry);
+      if (el && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0) {
+        const canvas = document.createElement('canvas');
+        canvas.width = el.naturalWidth;
+        canvas.height = el.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(el, 0, 0);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.94);
+          const commaIndex = dataUrl.indexOf(',');
+          if (commaIndex > 0) {
+            return {
+              prefetchedData: dataUrl.slice(commaIndex + 1),
+              prefetchedMime: 'image/jpeg',
+            };
+          }
+        }
+      }
+    } catch {
+      // Tainted canvas or unsupported element: let background.js fetch it.
+    }
+    return null;
+  }
+
+  async function captureBatchEntrySources(entries) {
+    const results = new Array(entries.length).fill(null);
+    let cursor = 0;
+    const concurrency = Math.min(4, entries.length);
+    const worker = async () => {
+      while (cursor < entries.length) {
+        const idx = cursor++;
+        results[idx] = await capturePageEntrySource(entries[idx]);
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    return results;
+  }
+
   function makeResultBlob(data, mimeType = 'image/png') {
     if (typeof data === 'string') {
       const binary = atob(data);
@@ -760,17 +841,27 @@
           port = chrome.runtime.connect({ name: 'manga-batch' });
           port.onMessage.addListener(handleMessage);
           port.onDisconnect.addListener(handleDisconnect);
-          port.postMessage({
-            action: 'translateMangaBatchInPage',
-            entries: entries.map(entry => ({
-              url: entry.url,
-              filename: entry.name,
-              pageIndex: state.entries.indexOf(entry),
-            })),
-            sourceUrl,
-            taskId: state.taskId,
-            runId,
-          });
+          void (async () => {
+            try {
+              const capturedList = await captureBatchEntrySources(entries);
+              if (!port || finalising) return;
+              port.postMessage({
+                action: 'translateMangaBatchInPage',
+                entries: entries.map((entry, idx) => ({
+                  url: entry.url,
+                  filename: entry.name,
+                  pageIndex: state.entries.indexOf(entry),
+                  ...(capturedList[idx] || {}),
+                })),
+                sourceUrl,
+                taskId: state.taskId,
+                runId,
+              });
+            } catch (error) {
+              error.beforeStart = true;
+              void finish(error);
+            }
+          })();
           // Firefox/Zen can reap an otherwise quiet event page while the
           // local model is processing a batch. Keep the connected channel
           // active until the final result/done event arrives.
