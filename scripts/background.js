@@ -352,12 +352,11 @@ async function readValidImageBlob(response) {
   return blob;
 }
 
-async function fetchMangaSourceBlobFresh(url, { referrer = '' } = {}) {
-  const refOpts = referrer && /^https?:\/\//i.test(referrer) ? { referrer } : {};
+async function fetchMangaSourceBlobFresh(url) {
   const attempts = [
-    { credentials: 'include', cache: 'force-cache', ...refOpts },
-    { credentials: 'include', cache: 'no-store', ...refOpts },
-    { credentials: 'omit', cache: 'no-store', ...refOpts },
+    { credentials: 'include', cache: 'force-cache' },
+    { credentials: 'omit', cache: 'force-cache' },
+    { credentials: 'omit', cache: 'no-store' },
   ];
   let lastError = null;
   for (const options of attempts) {
@@ -368,10 +367,17 @@ async function fetchMangaSourceBlobFresh(url, { referrer = '' } = {}) {
       lastError = error;
     }
   }
-  throw lastError || new Error('下载原图失败');
+  let host = '';
+  try {
+    host = new URL(url).host;
+  } catch {
+    host = '';
+  }
+  const detail = lastError?.message || String(lastError || '下载原图失败');
+  throw new Error(host ? `${detail} [${host}]` : detail);
 }
 
-async function fetchMangaSourceBlob(url, { consumePrefetch = true, referrer = '' } = {}) {
+async function fetchMangaSourceBlob(url, { consumePrefetch = true } = {}) {
   if (!/^https?:\/\//i.test(url)) throw new Error('图片地址不是 HTTP/HTTPS');
   pruneMangaPrefetchCache();
   const cached = mangaSourcePrefetchCache.get(url);
@@ -394,7 +400,7 @@ async function fetchMangaSourceBlob(url, { consumePrefetch = true, referrer = ''
     }
     return blob;
   }
-  return fetchMangaSourceBlobFresh(url, { referrer });
+  return fetchMangaSourceBlobFresh(url);
 }
 
 function prefetchMangaImagesInBackground(urls) {
@@ -1225,7 +1231,7 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
       try {
         const blob = entry.prefetchedData
           ? base64ToBlob(entry.prefetchedData, entry.prefetchedMime || 'image/webp')
-          : await fetchMangaSourceBlob(entry.url, { referrer: sourceUrl });
+          : await fetchMangaSourceBlob(entry.url);
         emitPageProgress(entry.pageIndex, 'prepare', 'running', 'submit');
         if (useMultipart) {
           fetched[idx] = {
