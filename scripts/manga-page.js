@@ -2233,12 +2233,14 @@
     });
   }
 
-  // 独立的缓存恢复线程：自带队列，不占用批量翻译的消息通道，也不依赖 state.running。
+  const CACHE_RESTORE_CONCURRENCY = 6;
+
+  // 独立的缓存恢复并发池：自带队列，不占用批量翻译的消息通道，也不依赖 state.running。
   // 翻译开始后缓存恢复仍在后台继续；正在恢复中的页面会从翻译批次里排除，避免重复处理。
   async function runCacheRestoreWorker() {
     if (state.cacheRestoreRunning) return;
     state.cacheRestoreRunning = true;
-    try {
+    const worker = async () => {
       while (state.cacheRestoreQueue.length) {
         const { entry, pageIndex, epoch } = state.cacheRestoreQueue.shift();
         try {
@@ -2264,6 +2266,11 @@
           state.cacheRestorePending.delete(entry);
         }
       }
+    };
+    try {
+      await Promise.all(
+        Array.from({ length: CACHE_RESTORE_CONCURRENCY }, () => worker()),
+      );
     } finally {
       state.cacheRestoreRunning = false;
       const waiters = state.cacheRestoreIdleWaiters.splice(0);

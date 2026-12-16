@@ -273,7 +273,33 @@ let mangaBackendPageProgressVersion = 0;
 let mangaAigateReadyUntil = 0;
 let mangaAigateReadyEndpoint = '';
 let mangaAigatePageProgressVersion = 0;
+let mangaWindowsReadyUntil = 0;
+let mangaWindowsInfoCache = null;
+let mangaWindowsProbePromise = null;
 const MANGA_NATIVE_HOST_NAME = 'com.timecyber.immersivetranslate.manga_backend';
+
+async function ensureWindowsBackendInfo(force = false) {
+  if (!force && mangaWindowsInfoCache && Date.now() < mangaWindowsReadyUntil) {
+    return mangaWindowsInfoCache;
+  }
+  if (!mangaWindowsProbePromise) {
+    mangaWindowsProbePromise = (async () => {
+      try {
+        const info = await mangaSettings.fetchWindowsInfo();
+        mangaWindowsInfoCache = info;
+        mangaWindowsReadyUntil = Date.now() + MANGA_BACKEND_READY_TTL_MS;
+        return info;
+      } catch (error) {
+        mangaWindowsInfoCache = null;
+        mangaWindowsReadyUntil = 0;
+        throw error;
+      } finally {
+        mangaWindowsProbePromise = null;
+      }
+    })();
+  }
+  return mangaWindowsProbePromise;
+}
 
 function sendNativeMessage(message) {
   return new Promise((resolve, reject) => {
@@ -611,7 +637,7 @@ async function getMangaCache(taskId, sourceUrl, imageUrls, requestedOutputFolder
   await rememberMangaTask(sourceUrl, taskId, imageUrls.length);
   if (mode === 'windows') {
     try {
-      await mangaSettings.fetchWindowsInfo();
+      await ensureWindowsBackendInfo();
     } catch {
       return { success: true, found: false, pages: [], backendUnavailable: true };
     }
@@ -659,16 +685,25 @@ async function getMangaCachedImage(taskId, pageIndex, sourceUrl = '', requestedO
   const mode = mangaSettings.normalizeMode((await storageGet(['mangaBackendMode'])).mangaBackendMode);
   const outputFolder = String(requestedOutputFolder || await getMangaOutputFolder(mode)).trim();
   const endpoint = mode === 'windows' ? mangaSettings.windowsEndpoint : MANGA_BACKEND_ENDPOINT;
-  if (mode === 'windows') await mangaSettings.fetchWindowsInfo();
+  if (mode === 'windows') await ensureWindowsBackendInfo();
   else await ensureMangaBackend(outputFolder);
   const query = new URLSearchParams({
     outputFolder,
     sourceUrl: normaliseMangaSourceUrl(sourceUrl),
   });
-  const response = await fetch(
-    `${endpoint}/cache/task/${encodeURIComponent(taskId)}/image/${encodeURIComponent(pageIndex)}?${query.toString()}`,
-    { cache: 'no-store' },
-  );
+  let response;
+  try {
+    response = await fetch(
+      `${endpoint}/cache/task/${encodeURIComponent(taskId)}/image/${encodeURIComponent(pageIndex)}?${query.toString()}`,
+      { cache: 'no-store' },
+    );
+  } catch (error) {
+    if (mode === 'windows') {
+      mangaWindowsReadyUntil = 0;
+      mangaWindowsInfoCache = null;
+    }
+    throw error;
+  }
   if (!response.ok) throw new Error(`读取缓存图片失败（HTTP ${response.status}）`);
   const data = await response.arrayBuffer();
   return {
