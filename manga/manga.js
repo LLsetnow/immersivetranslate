@@ -1286,8 +1286,10 @@
       'mangaAigateInstanceId',
       'mangaAigateEndpoint',
       'mangaAigateNonce',
+      'mangaWindowsEndpoint',
     ]);
     state.backendMode = mangaSettings.normalizeMode(saved.mangaBackendMode);
+    if (saved.mangaWindowsEndpoint) mangaSettings.setWindowsEndpoint(saved.mangaWindowsEndpoint);
     state.outputFolder = String(saved[mangaSettings.outputKey(state.backendMode)] || '').trim();
     outputFolderInput.value = state.outputFolder;
     state.batchSize = normalizePluginBatchSize(saved.batch_size);
@@ -1302,7 +1304,7 @@
     backendModeInput.value = state.backendMode;
     aigateTokenInput.value = state.aigateToken;
     aigateAreaInput.value = state.aigateArea;
-    endpointInput.value = DEFAULT_ENDPOINT;
+    endpointInput.value = mangaSettings.windowsEndpoint;
     renderBackendMode();
     reportBackendStatus();
     resetBackendLogCursor();
@@ -2452,8 +2454,16 @@
   state.outputFolderReady = initializeBackendSettings().catch(error => {
     setAigateStatus(`读取翻译后端设置失败：${error.message || error}`, 'error');
   });
-  endpointInput.addEventListener('change', () => {
-    endpointInput.value = DEFAULT_ENDPOINT;
+  endpointInput.addEventListener('change', async () => {
+    try {
+      mangaSettings.setWindowsEndpoint(endpointInput.value);
+      await storageSet({ mangaWindowsEndpoint: mangaSettings.windowsEndpoint });
+      endpointInput.value = mangaSettings.windowsEndpoint;
+      setAigateStatus('翻译后端地址已保存', 'success');
+    } catch (error) {
+      endpointInput.value = mangaSettings.windowsEndpoint;
+      setAigateStatus(error.message || '翻译后端地址无效', 'error');
+    }
     resetBackendLogCursor();
   });
   updatePauseButton();

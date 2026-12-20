@@ -1,8 +1,14 @@
 // Shared by extension pages, the background service, and the manga overlay.
-globalThis.MangaBackendSettings = Object.freeze({
-  windowsEndpoint: globalThis.navigator?.platform?.startsWith('Win')
+let configuredWindowsEndpoint = globalThis.navigator?.platform?.startsWith('Win')
     ? 'http://127.0.0.1:5003'
-    : 'http://192.168.31.226:5003',
+    : 'http://192.168.31.226:5003';
+globalThis.MangaBackendSettings = Object.freeze({
+  get windowsEndpoint() { return configuredWindowsEndpoint; },
+  setWindowsEndpoint(value) {
+    const endpoint = String(value || '').trim().replace(/\/$/, '');
+    if (!/^https?:\/\/[^\s/]+(?::\d+)?$/i.test(endpoint)) throw new Error('翻译后端地址格式无效');
+    configuredWindowsEndpoint = endpoint;
+  },
   windowsProjectRoot: 'e:/ai/manga-translator-ui',
   protocol: 'manga-translator-ui-shared-v2',
 
