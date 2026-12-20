@@ -543,7 +543,7 @@ async function getMangaTranslationBackend() {
   ]);
   const mode = mangaSettings.normalizeMode(settings.mangaBackendMode);
   if (mode === 'windows') {
-    return { mode, endpoint: mangaSettings.windowsEndpoint, nonce: '' };
+    return { mode, endpoint: await mangaSettings.loadWindowsEndpoint(), nonce: '' };
   }
   if (mode === 'local') {
     return { mode, endpoint: MANGA_BACKEND_ENDPOINT, nonce: '' };
@@ -839,7 +839,7 @@ async function getMangaCache(taskId, sourceUrl, imageUrls, requestedOutputFolder
   if (!taskId) return { success: true, found: false, pages: [] };
   const mode = mangaSettings.normalizeMode((await storageGet(['mangaBackendMode'])).mangaBackendMode);
   const outputFolder = String(requestedOutputFolder || await getMangaOutputFolder(mode)).trim();
-  const endpoint = mode === 'windows' ? mangaSettings.windowsEndpoint : MANGA_BACKEND_ENDPOINT;
+  const endpoint = mode === 'windows' ? await mangaSettings.loadWindowsEndpoint() : MANGA_BACKEND_ENDPOINT;
   const sourceKey = normaliseMangaSourceUrl(sourceUrl);
   const stored = await storageGet(['mangaTaskMap']);
   const existingTask = stored.mangaTaskMap?.[sourceKey]?.taskId || '';
@@ -893,7 +893,7 @@ async function getMangaCache(taskId, sourceUrl, imageUrls, requestedOutputFolder
 async function getMangaCachedImage(taskId, pageIndex, sourceUrl = '', requestedOutputFolder = '') {
   const mode = mangaSettings.normalizeMode((await storageGet(['mangaBackendMode'])).mangaBackendMode);
   const outputFolder = String(requestedOutputFolder || await getMangaOutputFolder(mode)).trim();
-  const endpoint = mode === 'windows' ? mangaSettings.windowsEndpoint : MANGA_BACKEND_ENDPOINT;
+  const endpoint = mode === 'windows' ? await mangaSettings.loadWindowsEndpoint() : MANGA_BACKEND_ENDPOINT;
   if (mode === 'windows') await ensureWindowsBackendInfo();
   else await ensureMangaBackend(outputFolder);
   const query = new URLSearchParams({
