@@ -9,6 +9,13 @@ globalThis.MangaBackendSettings = Object.freeze({
     if (!/^https?:\/\/[^\s/]+(?::\d+)?$/i.test(endpoint)) throw new Error('翻译后端地址格式无效');
     configuredWindowsEndpoint = endpoint;
   },
+  async loadWindowsEndpoint() {
+    if (globalThis.chrome?.storage?.local) {
+      const saved = await new Promise(resolve => chrome.storage.local.get(['mangaWindowsEndpoint'], resolve));
+      if (saved?.mangaWindowsEndpoint) this.setWindowsEndpoint(saved.mangaWindowsEndpoint);
+    }
+    return configuredWindowsEndpoint;
+  },
   windowsProjectRoot: 'e:/ai/manga-translator-ui',
   protocol: 'manga-translator-ui-shared-v2',
 
@@ -36,6 +43,7 @@ globalThis.MangaBackendSettings = Object.freeze({
   },
 
   async fetchWindowsInfo() {
+    await this.loadWindowsEndpoint();
     const response = await fetch(`${this.windowsEndpoint}/backend_info`, { cache: 'no-store' });
     if (!response.ok) throw new Error(chrome.i18n.getMessage('mangaHttpError', String(response.status)));
     const info = await response.json();
