@@ -27,14 +27,20 @@
           <p data-i18n="mangaSelectDevice"></p>
         </div>
       </div>
-      <div class="backend-health"><strong id="backend-status-badge">尚未检查</strong><span id="connection-summary">尚未检查</span><span id="local-bridge-status">本地保存桥：未检查</span><span id="remote-service-status" hidden>AIGate 云端：未检查</span></div>
-      <div class="backend-mode-control">
-        <label for="manga-backend-mode">选择后端</label>
-        <select id="manga-backend-mode">
-          <option value="local" data-i18n="mangaLocal"></option>
-          <option value="windows" data-i18n="mangaWindowsSsh"></option>
-          <option value="aigate">AIGate 云端 GPU</option>
-        </select>
+      <div class="backend-health"><strong id="backend-status-badge">尚未检查</strong><span id="connection-summary">尚未检查</span><span id="local-bridge-status">本地服务：未检查</span></div>
+      <div class="backend-config-grid">
+        <div class="backend-mode-control">
+          <label for="manga-backend-mode">选择后端</label>
+          <select id="manga-backend-mode">
+            <option value="local" data-i18n="mangaLocal"></option>
+            <option value="cloud" data-i18n="mangaCloud"></option>
+          </select>
+        </div>
+        <div id="cloud-endpoint-field" class="cloud-endpoint-field">
+          <label for="server-endpoint" data-i18n="mangaCloudEndpointLabel"></label>
+          <input id="server-endpoint" type="text" inputmode="url" value="http://127.0.0.1:15003" spellcheck="false" data-i18n-placeholder="mangaCloudEndpointPlaceholder">
+          <p class="hint cloud-endpoint-hint" data-i18n="mangaCloudEndpointHint"></p>
+        </div>
       </div>
       <div id="local-controls" class="local-controls">
         <div class="toolbar local-actions">
@@ -42,44 +48,6 @@
           <button id="test-local-service" class="button secondary" type="button">测试连接</button>
         </div>
         <p id="local-service-status" class="hint" aria-live="polite">本地服务：未检查</p>
-      </div>
-      <div id="aigate-controls" class="aigate-controls" hidden>
-        <div class="form-grid">
-          <label>
-            <span>AIGate Bearer Token</span>
-            <input id="manga-aigate-token" type="password" autocomplete="off" placeholder="填写 AIGate Token">
-          </label>
-          <label>
-            <span>区域</span>
-            <select id="manga-aigate-area">
-              <option value="华东一区">华东一区</option>
-              <option value="华东二区">华东二区</option>
-            </select>
-          </label>
-          <label>
-            <span>已有实例</span>
-            <select id="manga-aigate-instance" disabled>
-              <option value="">没有可用实例</option>
-            </select>
-          </label>
-        </div>
-        <details class="aigate-create-details">
-          <summary>创建实例 · 选择 GPU、镜像与价格</summary>
-          <div class="form-grid">
-            <label><span>GPU 规格</span><select id="manga-aigate-sku" disabled><option value="">先刷新云扉资源</option></select></label>
-            <label><span>个人镜像</span><select id="manga-aigate-image" disabled><option value="">先刷新云扉资源</option></select></label>
-          </div>
-          <button id="create-aigate-instance" class="button primary" type="button" disabled>创建并启动云端服务</button>
-        </details>
-        <div class="toolbar aigate-actions">
-          <button id="refresh-aigate-resources" class="button secondary" type="button">读取 GPU、镜像和实例</button>
-          <button id="start-aigate-instance" class="button secondary" type="button" disabled>在所选实例启动服务</button>
-          <button id="check-aigate-service" class="button secondary" type="button" disabled>检查连通性</button>
-          <button id="stop-aigate-instance" class="button secondary" type="button" disabled>关闭实例</button>
-          <button id="release-aigate-instance" class="button danger" type="button" disabled>释放实例</button>
-        </div>
-        <p id="aigate-status" class="hint" aria-live="polite">可在已有实例中启动或复用翻译服务进程，并检查 HTTP 6006 连通性。AIGate Token 仅保存在本机扩展存储；创建实例可能产生云扉费用。</p>
-        <p id="aigate-endpoint-display" class="hint aigate-endpoint-display">云端服务地址：未启动</p>
       </div>
     </section>
 
@@ -106,11 +74,7 @@
       </label>
 
       <div class="form-grid">
-        <label>
-          <span data-i18n="mangaAddress"></span>
-          <input id="server-endpoint" type="url" value="http://127.0.0.1:5003" spellcheck="false">
-        </label>
-        <label>
+        <label class="source-base-field">
           <span>图片基础地址（HTML 没有绝对 URL 时填写）</span>
           <input id="source-base" type="url" placeholder="例如 https://example.com/chapter/" spellcheck="false">
         </label>
@@ -137,7 +101,7 @@
       <p id="standalone-summary" class="standalone-summary" hidden></p>
       <p id="connection-help"><a href="workbench.html#plugin-config">服务连接有问题？打开插件配置</a></p>
 
-      <p id="app-config-note" class="app-config-note">本地模式读取本机 <code>manga-translator-ui/config/config.json</code>；AIGate 模式会在实例的 <code>/home/waas</code> 中定位项目和虚拟环境，通过 HTTP 6006 提交图片。译图会回传并保存到上方选择的本地目录。</p>
+      <p id="app-config-note" class="app-config-note">本地模式读取本机 <code>manga-translator-ui/config/config.json</code>；云端模式按填写的 <code>IP:端口</code> 连接远程共享翻译服务。</p>
 
       <div class="toolbar">
         <button id="start-backend" class="button secondary" type="button">启动 App 核心桥接</button>
@@ -146,7 +110,6 @@
         <button id="translate-chapter" class="button primary" type="button" disabled>开始翻译章节</button>
         <button id="save-translated-images" class="button secondary" type="button" disabled>保存译图</button>
         <button id="retry-failed-images" class="button secondary" type="button" hidden>重试失败页</button>
-        <button id="retry-save-images" class="button secondary" type="button" hidden>重试保存译图</button>
       </div>
       <p id="backend-hint" class="hint"></p>
     </section>

@@ -264,21 +264,29 @@ const mangaSettings = globalThis.MangaBackendSettings;
 const MANGA_BACKEND_ENDPOINT = 'http://127.0.0.1:5003';
 const MANGA_BACKEND_PROTOCOL = 'manga-translator-ui-shared-v2';
 const MANGA_BACKEND_PROJECT_ROOT = '/Users/apple/Documents/github/manga-translator-ui';
-const MANGA_AIGATE_TEMP_OUTPUT_FOLDER = '/tmp/immersive-translate-output';
 const MANGA_BACKEND_READY_TTL_MS = 30000;
 const MANGA_DEFAULT_BATCH_SIZE = 10;
 let mangaBackendReadyUntil = 0;
 let mangaBackendProbePromise = null;
 let mangaBackendPageProgressVersion = 0;
 let mangaBackendInfoCache = null;
-let mangaAigateReadyUntil = 0;
-let mangaAigateReadyEndpoint = '';
-let mangaAigatePageProgressVersion = 0;
-let mangaAigateInfoCache = null;
-let mangaWindowsReadyUntil = 0;
-let mangaWindowsInfoCache = null;
-let mangaWindowsProbePromise = null;
+let mangaCloudReadyUntil = 0;
+let mangaCloudReadyEndpoint = '';
+let mangaCloudInfoCache = null;
+let mangaCloudProbePromise = null;
 let mangaAppliedConfigCache = null;
+
+if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    if (changes[mangaSettings.endpointStorageKey] || changes.mangaBackendMode) {
+      mangaCloudReadyUntil = 0;
+      mangaCloudReadyEndpoint = '';
+      mangaCloudInfoCache = null;
+      mangaAppliedConfigCache = null;
+    }
+  });
+}
 const MANGA_APPLIED_CONFIG_TTL_MS = 60000;
 const MANGA_PREFETCH_TTL_MS = 120000;
 const MANGA_PREFETCH_MAX_BYTES = 64 * 1024 * 1024;
@@ -442,27 +450,34 @@ function prefetchMangaImagesInBackground(urls) {
   for (let i = 0; i < concurrency; i += 1) void worker();
 }
 
-async function ensureWindowsBackendInfo(force = false) {
-  if (!force && mangaWindowsInfoCache && Date.now() < mangaWindowsReadyUntil) {
-    return mangaWindowsInfoCache;
+async function ensureCloudBackendInfo(force = false) {
+  const endpoint = await mangaSettings.loadCloudEndpoint();
+  if (endpoint !== mangaCloudReadyEndpoint) {
+    mangaCloudReadyUntil = 0;
+    mangaCloudInfoCache = null;
   }
-  if (!mangaWindowsProbePromise) {
-    mangaWindowsProbePromise = (async () => {
+  if (!force && mangaCloudInfoCache && endpoint === mangaCloudReadyEndpoint && Date.now() < mangaCloudReadyUntil) {
+    return mangaCloudInfoCache;
+  }
+  if (!mangaCloudProbePromise) {
+    mangaCloudProbePromise = (async () => {
       try {
-        const info = await mangaSettings.fetchWindowsInfo();
-        mangaWindowsInfoCache = info;
-        mangaWindowsReadyUntil = Date.now() + MANGA_BACKEND_READY_TTL_MS;
+        const info = await mangaSettings.fetchCloudInfo();
+        mangaCloudInfoCache = info;
+        mangaCloudReadyEndpoint = mangaSettings.cloudEndpoint;
+        mangaCloudReadyUntil = Date.now() + MANGA_BACKEND_READY_TTL_MS;
         return info;
       } catch (error) {
-        mangaWindowsInfoCache = null;
-        mangaWindowsReadyUntil = 0;
+        mangaCloudInfoCache = null;
+        mangaCloudReadyEndpoint = '';
+        mangaCloudReadyUntil = 0;
         throw error;
       } finally {
-        mangaWindowsProbePromise = null;
+        mangaCloudProbePromise = null;
       }
     })();
   }
-  return mangaWindowsProbePromise;
+  return mangaCloudProbePromise;
 }
 
 function sendNativeMessage(message) {
@@ -536,132 +551,38 @@ async function reloadMangaBackendConfig() {
 }
 
 async function getMangaTranslationBackend() {
-  const settings = await storageGet([
-    'mangaBackendMode',
-    'mangaAigateEndpoint',
-    'mangaAigateNonce',
-  ]);
+  const settings = await storageGet(['mangaBackendMode']);
   const mode = mangaSettings.normalizeMode(settings.mangaBackendMode);
-  if (mode === 'windows') {
-    return { mode, endpoint: await mangaSettings.loadWindowsEndpoint(), nonce: '' };
+  if (mode === 'cloud') {
+    return { mode, endpoint: await mangaSettings.loadCloudEndpoint() };
   }
-  if (mode === 'local') {
-    return { mode, endpoint: MANGA_BACKEND_ENDPOINT, nonce: '' };
-  }
-
-  let endpoint;
-  try {
-    const parsed = new URL(String(settings.mangaAigateEndpoint || ''));
-    if (parsed.protocol !== 'https:'
-      || !parsed.hostname.toLowerCase().endsWith('.waas.aigate.cc')
-      || parsed.username || parsed.password || parsed.port
-      || parsed.pathname !== '/' || parsed.search || parsed.hash) {
-      throw new Error('地址不属于有效的 AIGate HTTP 6006 服务');
-    }
-    endpoint = parsed.origin;
-  } catch (error) {
-    throw new Error(error.message || '请先在漫画翻译页连接 AIGate 实例');
-  }
-  const nonce = String(settings.mangaAigateNonce || '').trim();
-  if (nonce.length < 24) throw new Error('AIGate 翻译服务凭据已失效，请重新启动云端服务');
-  return { mode, endpoint, nonce };
+  return { mode: 'local', endpoint: MANGA_BACKEND_ENDPOINT };
 }
 
 async function ensureMangaTranslationBackend(options = {}) {
   const backend = await getMangaTranslationBackend();
-  if (backend.mode === 'windows') {
+  if (backend.mode === 'cloud') {
     let info;
     try {
-      info = await ensureWindowsBackendInfo(Boolean(options.verifyCloud));
+      info = await ensureCloudBackendInfo(Boolean(options.verifyCloud));
     } catch (error) {
-      throw new Error(chrome.i18n.getMessage('mangaWindowsUnavailable', error.message));
+      throw new Error(chrome.i18n.getMessage('mangaCloudUnavailable', error.message));
     }
     return { ...backend, ...extractMangaBackendCapabilities(info) };
   }
-  const localOutputFolder = await getMangaOutputFolder(backend.mode);
+  const localOutputFolder = await getMangaOutputFolder('local');
   await ensureMangaBackend(localOutputFolder);
-  if (backend.mode === 'local') {
-    if (options.verifyCloud && !(await mangaBackendReady(true))) {
-      mangaBackendReadyUntil = 0;
-      await ensureMangaBackend(localOutputFolder);
-      if (!(await mangaBackendReady(true))) throw new Error('本地翻译后端共享接口不可用');
-    }
-    if (options.reloadLocalConfig) await reloadMangaBackendConfig();
-    return {
-      ...backend,
-      ...extractMangaBackendCapabilities(mangaBackendInfoCache),
-      pageProgressVersion: mangaBackendPageProgressVersion,
-    };
+  if (options.verifyCloud && !(await mangaBackendReady(true))) {
+    mangaBackendReadyUntil = 0;
+    await ensureMangaBackend(localOutputFolder);
+    if (!(await mangaBackendReady(true))) throw new Error('本地翻译后端共享接口不可用');
   }
   if (options.reloadLocalConfig) await reloadMangaBackendConfig();
-  if (mangaAigateReadyEndpoint !== backend.endpoint) {
-    mangaAigateReadyUntil = 0;
-    mangaAigatePageProgressVersion = 0;
-    mangaAigateInfoCache = null;
-    mangaAigateReadyEndpoint = backend.endpoint;
-  }
-  if (!options.verifyCloud && Date.now() < mangaAigateReadyUntil) {
-    return {
-      ...backend,
-      ...extractMangaBackendCapabilities(mangaAigateInfoCache),
-      pageProgressVersion: mangaAigatePageProgressVersion,
-    };
-  }
-  mangaAigateReadyUntil = 0;
-
-  let response;
-  try {
-    response = await fetch(`${backend.endpoint}/backend_info`, {
-      headers: { 'X-Nonce': backend.nonce },
-      cache: 'no-store',
-    });
-  } catch (error) {
-    throw new Error(`AIGate 翻译服务不可访问：${error.message || error}`);
-  }
-  if (!response.ok) throw new Error(`AIGate 翻译服务返回 HTTP ${response.status}`);
-  const info = await response.json();
-  if (info?.service !== 'manga-translator-ui'
-    || info?.mode !== 'shared'
-    || info?.protocol !== MANGA_BACKEND_PROTOCOL
-    || !(Number(info?.configApiVersion) >= 2)) {
-    throw new Error('AIGate 实例未运行支持插件会话配置 API v2 的 manga-translator-ui 共享服务；请更新云端项目后重启服务');
-  }
-  mangaAigateReadyUntil = Date.now() + MANGA_BACKEND_READY_TTL_MS;
-  mangaAigatePageProgressVersion = Number(info?.pageProgressVersion) || 0;
-  mangaAigateInfoCache = info;
-  return { ...backend, ...extractMangaBackendCapabilities(info) };
-}
-
-async function saveMangaTranslationLocally({
-  taskId,
-  pageIndex,
-  sourceUrl,
-  imageUrl,
-  filename,
-  imageBytes,
-  outputFolder,
-}) {
-  if (!taskId || !Number.isInteger(pageIndex) || pageIndex < 0) return null;
-  const response = await fetch(
-    `${MANGA_BACKEND_ENDPOINT}/cache/task/${encodeURIComponent(taskId)}/image/${pageIndex}`,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        image: typeof imageBytes === 'string' ? imageBytes : arrayBufferToBase64(imageBytes),
-        filename: filename || `page-${pageIndex + 1}.png`,
-        imageUrl: imageUrl || '',
-        sourceUrl: normaliseMangaSourceUrl(sourceUrl || ''),
-        outputFolder: outputFolder || undefined,
-      }),
-      headers: { 'Content-Type': 'application/json' },
-      cache: 'no-store',
-    },
-  );
-  if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(`翻译结果已返回，但本地保存失败（HTTP ${response.status}）：${detail.slice(0, 180)}`);
-  }
-  return response.json();
+  return {
+    ...backend,
+    ...extractMangaBackendCapabilities(mangaBackendInfoCache),
+    pageProgressVersion: mangaBackendPageProgressVersion,
+  };
 }
 
 function normaliseMangaSourceUrl(value) {
@@ -687,8 +608,8 @@ async function getMangaTranslatorConfig(mode) {
     return stored[key];
   }
 
-  const response = mode === 'windows'
-    ? await mangaSettings.readWindowsConfig()
+  const response = mode === 'cloud'
+    ? await mangaSettings.readCloudConfig()
     : await sendNativeMessage({ action: 'readMangaConfig' });
   if (!response.success || !response.config || typeof response.config !== 'object'
     || Array.isArray(response.config)) {
@@ -702,7 +623,6 @@ async function waitForMangaBackendIdle(backend, deadline) {
   let lastStatus = null;
   while (Date.now() < deadline) {
     const response = await fetch(`${backend.endpoint}/is_locked`, {
-      headers: backend.mode === 'aigate' ? { 'X-Nonce': backend.nonce } : {},
       cache: 'no-store',
     });
     if (!response.ok) {
@@ -718,19 +638,7 @@ async function waitForMangaBackendIdle(backend, deadline) {
 }
 
 async function applyMangaTranslatorConfig(backend, { force = false } = {}) {
-  const savedConfig = await getMangaTranslatorConfig(backend.mode);
-  // Cloud translation must not inherit a local CPU-only preference. Keep the
-  // saved config untouched so switching back to local mode preserves it.
-  const config = backend.mode === 'aigate'
-    ? JSON.parse(JSON.stringify(savedConfig))
-    : savedConfig;
-  if (backend.mode === 'aigate') {
-    config.cli = config.cli && typeof config.cli === 'object' && !Array.isArray(config.cli)
-      ? config.cli
-      : {};
-    config.cli.use_gpu = true;
-    config.cli.disable_onnx_gpu = false;
-  }
+  const config = await getMangaTranslatorConfig(backend.mode);
   const configKey = JSON.stringify(config);
   if (!force
     && mangaAppliedConfigCache
@@ -754,7 +662,6 @@ async function applyMangaTranslatorConfig(backend, { force = false } = {}) {
   let capabilities = null;
   try {
     const infoResponse = await fetch(`${backend.endpoint}/backend_info`, {
-      headers: backend.mode === 'aigate' ? { 'X-Nonce': backend.nonce } : {},
       cache: 'no-store',
     });
     if (!infoResponse.ok) {
@@ -766,16 +673,13 @@ async function applyMangaTranslatorConfig(backend, { force = false } = {}) {
     }
     capabilities = extractMangaBackendCapabilities(backendInfo);
     Object.assign(backend, capabilities);
-    if (backend.mode === 'aigate') {
-      mangaAigatePageProgressVersion = backend.pageProgressVersion;
-      mangaAigateInfoCache = backendInfo;
-      mangaAigateReadyEndpoint = backend.endpoint;
-    } else if (backend.mode === 'local') {
+    if (backend.mode === 'local') {
       mangaBackendPageProgressVersion = backend.pageProgressVersion;
       mangaBackendInfoCache = backendInfo;
-    } else if (backend.mode === 'windows') {
-      mangaWindowsInfoCache = backendInfo;
-      mangaWindowsReadyUntil = Date.now() + MANGA_BACKEND_READY_TTL_MS;
+    } else if (backend.mode === 'cloud') {
+      mangaCloudInfoCache = backendInfo;
+      mangaCloudReadyEndpoint = backend.endpoint;
+      mangaCloudReadyUntil = Date.now() + MANGA_BACKEND_READY_TTL_MS;
     }
     while (true) {
       response = await fetch(`${backend.endpoint}/config/apply`, {
@@ -783,7 +687,6 @@ async function applyMangaTranslatorConfig(backend, { force = false } = {}) {
         body: JSON.stringify({ config, persist: false }),
         headers: {
           'Content-Type': 'application/json',
-          ...(backend.mode === 'aigate' ? { 'X-Nonce': backend.nonce } : {}),
         },
         cache: 'no-store',
       });
@@ -839,14 +742,14 @@ async function getMangaCache(taskId, sourceUrl, imageUrls, requestedOutputFolder
   if (!taskId) return { success: true, found: false, pages: [] };
   const mode = mangaSettings.normalizeMode((await storageGet(['mangaBackendMode'])).mangaBackendMode);
   const outputFolder = String(requestedOutputFolder || await getMangaOutputFolder(mode)).trim();
-  const endpoint = mode === 'windows' ? await mangaSettings.loadWindowsEndpoint() : MANGA_BACKEND_ENDPOINT;
+  const endpoint = mode === 'cloud' ? await mangaSettings.loadCloudEndpoint() : MANGA_BACKEND_ENDPOINT;
   const sourceKey = normaliseMangaSourceUrl(sourceUrl);
   const stored = await storageGet(['mangaTaskMap']);
   const existingTask = stored.mangaTaskMap?.[sourceKey]?.taskId || '';
   await rememberMangaTask(sourceUrl, taskId, imageUrls.length);
-  if (mode === 'windows') {
+  if (mode === 'cloud') {
     try {
-      await ensureWindowsBackendInfo();
+      await ensureCloudBackendInfo();
     } catch {
       return { success: true, found: false, pages: [], backendUnavailable: true };
     }
@@ -893,8 +796,8 @@ async function getMangaCache(taskId, sourceUrl, imageUrls, requestedOutputFolder
 async function getMangaCachedImage(taskId, pageIndex, sourceUrl = '', requestedOutputFolder = '') {
   const mode = mangaSettings.normalizeMode((await storageGet(['mangaBackendMode'])).mangaBackendMode);
   const outputFolder = String(requestedOutputFolder || await getMangaOutputFolder(mode)).trim();
-  const endpoint = mode === 'windows' ? await mangaSettings.loadWindowsEndpoint() : MANGA_BACKEND_ENDPOINT;
-  if (mode === 'windows') await ensureWindowsBackendInfo();
+  const endpoint = mode === 'cloud' ? await mangaSettings.loadCloudEndpoint() : MANGA_BACKEND_ENDPOINT;
+  if (mode === 'cloud') await ensureCloudBackendInfo();
   else await ensureMangaBackend(outputFolder);
   const query = new URLSearchParams({
     outputFolder,
@@ -907,9 +810,10 @@ async function getMangaCachedImage(taskId, pageIndex, sourceUrl = '', requestedO
       { cache: 'no-store' },
     );
   } catch (error) {
-    if (mode === 'windows') {
-      mangaWindowsReadyUntil = 0;
-      mangaWindowsInfoCache = null;
+    if (mode === 'cloud') {
+      mangaCloudReadyUntil = 0;
+      mangaCloudReadyEndpoint = '';
+      mangaCloudInfoCache = null;
     }
     throw error;
   }
@@ -1316,14 +1220,12 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
       taskId,
       runId,
       sourceUrl: normaliseMangaSourceUrl(sourceUrl),
-      outputFolder: backend.mode !== 'aigate'
-        ? (outputFolder || undefined)
-        : MANGA_AIGATE_TEMP_OUTPUT_FOLDER,
+      outputFolder: outputFolder || undefined,
       configRevision: revision,
       ...(useBinaryResults ? { binaryResults: true } : {}),
       ...(useStreamPatches ? { streamPatches: true } : {}),
     };
-    const headers = backend.mode === 'aigate' ? { 'X-Nonce': backend.nonce } : {};
+    const headers = {};
     if (useMultipart) {
       const formData = new FormData();
       const metaImages = validEntries.map((entry, idx) => ({
@@ -1409,34 +1311,7 @@ async function translateMangaBatchInBackground(entries, sourceUrl, taskId, runId
     }
     if (event.type === 'result') {
       const pageIndex = Number(event.pageIndex);
-      if (backend.mode === 'aigate') {
-        emitPageProgress(pageIndex, 'result', 'running', 'local-save');
-      } else {
-        emitPageProgress(pageIndex, 'result', 'running', 'apply-to-page');
-      }
-      try {
-        if (backend.mode === 'aigate') {
-          const saved = await saveMangaTranslationLocally({
-            taskId,
-            pageIndex,
-            sourceUrl,
-            imageUrl: validEntries.find(entry => entry.pageIndex === pageIndex)?.imageUrl || '',
-            filename: event.filename,
-            imageBytes: event.binaryData || event.data,
-            outputFolder,
-          });
-          if (!saved?.success) throw new Error(saved?.error || '本地缓存接口未确认保存翻译结果');
-          event.savedPath = saved?.path || '';
-          emitPageProgress(pageIndex, 'result', 'running', 'apply-to-page');
-        }
-      } catch (error) {
-        emitPageProgress(pageIndex, 'result', 'error', 'local-save', error.message || String(error));
-        event.type = 'error';
-        event.error = error.message || String(error);
-        event.stage = 'local-save';
-        delete event.data;
-        delete event.binaryData;
-      }
+      emitPageProgress(pageIndex, 'result', 'running', 'apply-to-page');
     }
     if (event.type === 'skipped') {
       const pageIndex = Number(event.pageIndex);
@@ -1484,14 +1359,11 @@ async function translateMangaImageInBackground(url, filename, options = {}) {
       taskId: options.taskId || '',
       pageIndex: Number.isInteger(options.pageIndex) ? options.pageIndex : undefined,
       sourceUrl: normaliseMangaSourceUrl(options.sourceUrl || ''),
-      outputFolder: backend.mode !== 'aigate'
-        ? (outputFolder || undefined)
-        : MANGA_AIGATE_TEMP_OUTPUT_FOLDER,
+      outputFolder: outputFolder || undefined,
       configRevision: appliedConfig.revision,
     }),
     headers: {
       'Content-Type': 'application/json',
-      ...(backend.mode === 'aigate' ? { 'X-Nonce': backend.nonce } : {}),
     },
     cache: 'no-store',
   });
@@ -1501,25 +1373,12 @@ async function translateMangaImageInBackground(url, filename, options = {}) {
   }
 
   const resultBytes = await readMangaImageStream(response);
-  let savedPath = '';
-  if (backend.mode === 'aigate' && options.taskId && Number.isInteger(options.pageIndex)) {
-    const saved = await saveMangaTranslationLocally({
-      taskId: options.taskId,
-      pageIndex: options.pageIndex,
-      sourceUrl: options.sourceUrl || '',
-      imageUrl: url,
-      filename: filename || 'manga-page.webp',
-      imageBytes: resultBytes,
-      outputFolder,
-    });
-    savedPath = saved?.path || '';
-  }
   return {
     success: true,
     mimeType: 'image/png',
     data: arrayBufferToBase64(resultBytes),
     encoding: 'base64',
-    savedPath,
+    savedPath: '',
   };
 }
 

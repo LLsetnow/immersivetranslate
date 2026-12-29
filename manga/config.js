@@ -1,4 +1,4 @@
-// Full manga-translator-ui settings editor shared by the local and AIGate backends.
+// Full manga-translator-ui settings editor shared by the local and cloud backends.
 (function () {
   'use strict';
 
@@ -467,8 +467,8 @@
   }
 
   function readBackendConfig(mode) {
-    return mode === 'windows'
-      ? mangaSettings.readWindowsConfig()
+    return mode === 'cloud'
+      ? mangaSettings.readCloudConfig()
       : sendNativeMessage({ action: 'readMangaConfig' });
   }
 
