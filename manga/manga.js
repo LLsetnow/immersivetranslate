@@ -5,13 +5,17 @@
   const mangaSettings = globalThis.MangaBackendSettings;
   mangaSettings.localizePage();
   const DEFAULT_ENDPOINT = 'http://127.0.0.1:5003';
-  document.querySelector('#backend-hint').textContent = chrome.i18n.getMessage('mangaConnectionHint', [
-    new URL(DEFAULT_ENDPOINT).host,
-    new URL(mangaSettings.windowsEndpoint).host,
-  ]);
+  const backendHint = document.querySelector('#backend-hint');
+  function updateBackendHint() {
+    if (!backendHint) return;
+    backendHint.textContent = chrome.i18n.getMessage('mangaConnectionHint', [
+      new URL(DEFAULT_ENDPOINT).host,
+      new URL(mangaSettings.cloudEndpoint).host,
+    ]);
+  }
+  updateBackendHint();
   const SHARED_BACKEND_PROTOCOL = 'manga-translator-ui-shared-v2';
   const SHARED_BACKEND_PROJECT_ROOT = '/Users/apple/Documents/github/manga-translator-ui';
-  const AIGATE_TEMP_OUTPUT_FOLDER = '/tmp/immersive-translate-output';
   const TRANSLATE_PATH = '/execute_image/translate';
   const NATIVE_HOST_NAME = 'com.timecyber.immersivetranslate.manga_backend';
   const DEFAULT_PLUGIN_BATCH_SIZE = 10;
@@ -42,7 +46,6 @@
     selectedImageIndex: -1,
     previewMode: 'compare',
     localBridgeReady: false,
-    remoteServiceReady: false,
     logOffset: 0,
     logPolling: false,
     logTimer: null,
@@ -52,23 +55,6 @@
     batchSize: DEFAULT_PLUGIN_BATCH_SIZE,
     taskId: '',
     backendMode: mangaSettings.normalizeMode(),
-    aigateToken: '',
-    aigateArea: '华东一区',
-    aigateSkuName: '',
-    aigateImageId: '',
-    aigateInstanceId: '',
-    aigateEndpoint: '',
-    aigateNonce: '',
-    aigateSkus: [],
-    aigateImages: [],
-    aigateInstances: [],
-    releasedAigateInstanceIds: new Set(),
-    refreshingAigateResources: false,
-    creatingAigateInstance: false,
-    startingAigateTranslation: false,
-    checkingAigateConnectivity: false,
-    stoppingAigateInstance: false,
-    releasingAigateInstance: false,
     configRevision: '',
     outputFolderReady: Promise.resolve(),
     cacheRestorePromise: Promise.resolve(),
@@ -87,9 +73,6 @@
   const standaloneSummary = $('#standalone-summary');
   const connectionHelp = $('#connection-help');
   const localBridgeStatus = $('#local-bridge-status');
-  const remoteServiceStatus = $('#remote-service-status');
-  const aigateEndpointDisplay = $('#aigate-endpoint-display');
-  const releaseAigateButton = $('#release-aigate-instance');
   const connectionSummary = $('#connection-summary');
   const backendStatusBadge = $('#backend-status-badge');
   const previewName = $('#preview-name');
@@ -103,6 +86,7 @@
   const chapterTitle = $('#chapter-title');
   const imageGrid = $('#image-grid');
   const endpointInput = $('#server-endpoint');
+  const cloudEndpointField = $('#cloud-endpoint-field');
   const sourceBaseInput = $('#source-base');
   const outputFolderInput = $('#manga-output-folder');
   const pluginBatchSizeInput = $('#plugin-batch-size');
@@ -122,40 +106,26 @@
   const testButton = $('#test-server');
   const downloadButton = $('#download-html');
   const backendModeInput = $('#manga-backend-mode');
-  const aigateControls = $('#aigate-controls');
   const localControls = $('#local-controls');
   const startLocalServiceButton = $('#start-local-service');
   const testLocalServiceButton = $('#test-local-service');
   const localServiceStatus = $('#local-service-status');
-  const aigateTokenInput = $('#manga-aigate-token');
-  const aigateAreaInput = $('#manga-aigate-area');
-  const aigateSkuInput = $('#manga-aigate-sku');
-  const aigateImageInput = $('#manga-aigate-image');
-  const aigateInstanceInput = $('#manga-aigate-instance');
-  const aigateStatus = $('#aigate-status');
-  const refreshAigateButton = $('#refresh-aigate-resources');
-  const createAigateButton = $('#create-aigate-instance');
-  const startAigateButton = $('#start-aigate-instance');
-  const checkAigateServiceButton = $('#check-aigate-service');
-  const stopAigateButton = $('#stop-aigate-instance');
   document.body.dataset.view = state.view;
   const EIGHTEEN_COMIC_BODY_IMAGE_SELECTOR = '.scramble-page:not(.thewayhome) > img';
   const EIGHTEEN_COMIC_IMAGE_ATTRIBUTES = ['data-original', 'data-src', 'data-lazy-src', 'src'];
-  if (state.view === 'plugin') $('#source-panel-title').textContent = '本地服务与结果保存';
+  if (state.view === 'plugin') {
+    $('#source-panel-title').textContent = chrome.i18n.getMessage('mangaBackendSettingsTitle') || '结果保存与批量设置';
+  }
 
   function setStatus(message, kind = 'info') {
     statusText.textContent = message;
     statusText.dataset.kind = kind;
-    if (connectionHelp) connectionHelp.dataset.visible = String(kind === 'error' && /服务|后端|连接|桥接|AIGate/i.test(message));
+    if (connectionHelp) connectionHelp.dataset.visible = String(kind === 'error' && /服务|后端|连接|桥接|云端/i.test(message));
   }
 
   function reportBackendStatus() {
-    const ready = state.backendMode === 'aigate'
-      ? state.localBridgeReady && state.remoteServiceReady
-      : state.localBridgeReady;
-    const text = state.backendMode === 'aigate'
-      ? (ready ? 'AIGate 与本地保存服务已连接' : 'AIGate 云端 · 本地保存桥')
-      : chrome.i18n.getMessage(ready ? 'mangaConnected' : 'mangaDisconnected', mangaSettings.label(state.backendMode));
+    const ready = state.localBridgeReady;
+    const text = chrome.i18n.getMessage(ready ? 'mangaConnected' : 'mangaDisconnected', mangaSettings.label(state.backendMode));
     if (connectionSummary) {
       connectionSummary.textContent = ready ? '可以翻译' : '尚未检查';
       connectionSummary.dataset.kind = ready ? 'success' : 'info';
@@ -164,16 +134,10 @@
     if (localBridgeStatus) {
       localBridgeStatus.textContent = chrome.i18n.getMessage(
         state.localBridgeReady ? 'mangaConnected' : 'mangaDisconnected',
-        chrome.i18n.getMessage(state.backendMode === 'windows' ? 'mangaSsh' : 'mangaLocalBridge'),
+        chrome.i18n.getMessage(state.backendMode === 'cloud' ? 'mangaCloudDirect' : 'mangaLocalBridge'),
       );
       localBridgeStatus.dataset.kind = state.localBridgeReady ? 'success' : 'info';
     }
-    if (remoteServiceStatus) {
-      remoteServiceStatus.hidden = state.backendMode !== 'aigate';
-      remoteServiceStatus.textContent = `AIGate 云端：${state.remoteServiceReady ? '已连接' : '未连接'}`;
-      remoteServiceStatus.dataset.kind = state.remoteServiceReady ? 'success' : 'info';
-    }
-    if (aigateEndpointDisplay) aigateEndpointDisplay.textContent = `云端服务地址：${state.aigateEndpoint || '未启动'}`;
     if (window.parent !== window && state.view !== 'standalone') {
       window.parent.postMessage({
         type: 'workbenchBackendStatus',
@@ -242,23 +206,12 @@
   async function pollBackendLog() {
     if (state.logPolling) return;
     state.logPolling = true;
-      const mode = state.logSource === 'local' ? 'local' : state.backendMode;
+    const mode = state.logSource === 'local' ? 'local' : state.backendMode;
     try {
-      let endpoint;
-      const headers = {};
-      if (mode === 'aigate') {
-        if (!state.aigateEndpoint || state.aigateNonce.length < 24) {
-          backendLogStatus.textContent = '云端日志待连接：请先选择实例并启动翻译服务';
-          backendLogStatus.dataset.kind = 'info';
-          return;
-        }
-        endpoint = normalizeAigateEndpoint(state.aigateEndpoint);
-        headers['X-Nonce'] = state.aigateNonce;
-      } else {
-        endpoint = mode === 'windows' ? mangaSettings.windowsEndpoint : validateLoopbackEndpoint(DEFAULT_ENDPOINT);
-      }
+      const endpoint = mode === 'cloud'
+        ? mangaSettings.cloudEndpoint
+        : validateLoopbackEndpoint(DEFAULT_ENDPOINT);
       const response = await fetch(`${endpoint}/logs?offset=${state.logOffset}`, {
-        headers,
         cache: 'no-store',
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -269,11 +222,11 @@
       appendBackendLog(filterLogPollingNoise(payload.text));
       const source = mangaSettings.label(mode);
       backendLogStatus.textContent = payload.size
-        ? `${source}已连接 · 自动同步 · ${payload.path || (mode === 'aigate' ? 'shared-api.log' : 'manga-backend.log')}`
+        ? `${source}已连接 · 自动同步 · ${payload.path || 'manga-backend.log'}`
         : `${source}已连接，等待后端产生日志`;
       backendLogStatus.dataset.kind = 'success';
     } catch (error) {
-      if (mode === state.backendMode) {
+      if (mode === state.backendMode || state.logSource === 'local') {
         backendLogStatus.textContent = `日志暂不可用：${error.message}`;
         backendLogStatus.dataset.kind = 'error';
       }
@@ -309,33 +262,6 @@
         }
         resolve(response || {});
       });
-    });
-  }
-
-  function nativeRequestWithProgress(message, onProgress = () => {}) {
-    return new Promise((resolve, reject) => {
-      if (typeof chrome === 'undefined' || !chrome.runtime || typeof chrome.runtime.connectNative !== 'function') {
-        reject(new Error('当前浏览器不支持 Native Messaging'));
-        return;
-      }
-      const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
-      let settled = false;
-      port.onMessage.addListener(response => {
-        if (response && response.progress) {
-          onProgress(String(response.progress));
-          return;
-        }
-        if (!response || response.done !== true) return;
-        settled = true;
-        port.disconnect();
-        resolve(response);
-      });
-      port.onDisconnect.addListener(() => {
-        if (settled) return;
-        const reason = chrome.runtime.lastError?.message || 'Native Messaging 连接已关闭';
-        reject(new Error(reason));
-      });
-      port.postMessage(message);
     });
   }
 
@@ -697,7 +623,7 @@
     previewTranslated.closest('figure').classList.toggle('preview-unavailable', !item.resultUrl);
     previewTranslated.previousElementSibling.textContent = item.resultUrl
       ? '译图'
-      : item.pendingSave ? '译图待保存' : item.status === 'error' ? '翻译失败' : '等待译图';
+      : item.status === 'error' ? '翻译失败' : '等待译图';
     previewImages.className = 'preview-images mode-' + state.previewMode;
     previewImages.dataset.mode = state.previewMode;
     previewImages.closest('.preview-pane').dataset.mode = state.previewMode;
@@ -945,7 +871,7 @@
   }
 
   function independentTaskKey() {
-    return state.backendMode === 'windows' ? 'mangaLastWindowsTask' : 'mangaLastIndependentTask';
+    return state.backendMode === 'cloud' ? 'mangaLastWindowsTask' : 'mangaLastIndependentTask';
   }
 
   async function showResumeTaskNotice() {
@@ -1030,246 +956,67 @@
     }));
   }
 
-  function setAigateStatus(message, kind = 'info') {
-    aigateStatus.textContent = message;
-    aigateStatus.dataset.kind = kind;
-    if (aigateEndpointDisplay) aigateEndpointDisplay.textContent = `云端服务地址：${state.aigateEndpoint || '未启动'}`;
-  }
-
-  function normalizeAigateEndpoint(value) {
-    const parsed = new URL(String(value || ''));
-    if (parsed.protocol !== 'https:'
-      || !parsed.hostname.toLowerCase().endsWith('.waas.aigate.cc')
-      || parsed.username || parsed.password || parsed.port
-      || parsed.pathname !== '/' || parsed.search || parsed.hash) {
-      throw new Error('AIGate 服务地址无效');
-    }
-    return parsed.origin;
-  }
-
-  function validateAigateBackendInfo(info) {
-    if (info?.service !== 'manga-translator-ui'
-      || info?.mode !== 'shared'
-      || info?.protocol !== SHARED_BACKEND_PROTOCOL) {
-      throw new Error('HTTP 6006 已响应，但共享翻译服务身份或协议不匹配');
-    }
-    if (!(Number(info?.configApiVersion) >= 2)) {
-      throw new Error('云端进程可达，但缺少插件会话配置 API v2；请更新项目并重启服务进程');
-    }
-    return info;
-  }
-
-  function validateAigateGpu(gpu) {
-    if (!gpu?.cudaAvailable || !gpu?.onnxCudaAvailable || !String(gpu.deviceName || '').trim()) {
-      throw new Error('云端 Python 环境未确认 PyTorch CUDA 和 ONNX Runtime CUDA 可用；翻译不会按 GPU 就绪处理');
-    }
-    return gpu;
-  }
-
-  function aigateGpuSummary(gpu) {
-    const device = String(gpu.deviceName || 'CUDA GPU').trim();
-    const cuda = String(gpu.cudaVersion || '').trim();
-    return `GPU ${device}${cuda ? ` · CUDA ${cuda}` : ''}`;
-  }
-
-  async function fetchAigateBackendInfo(endpoint, nonce) {
-    const serviceEndpoint = normalizeAigateEndpoint(endpoint);
-    const serviceNonce = String(nonce || '').trim();
-    if (serviceNonce.length < 24) throw new Error('AIGate 服务凭据已失效，请在所选实例启动服务');
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 12000);
-    try {
-      const response = await fetch(`${serviceEndpoint}/backend_info`, {
-        headers: { 'X-Nonce': serviceNonce },
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const info = validateAigateBackendInfo(await response.json());
-      const configResponse = await fetch(`${serviceEndpoint}/config`, {
-        headers: { 'X-Nonce': serviceNonce },
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      if (!configResponse.ok) {
-        if (configResponse.status === 401) throw new Error('云端服务访问凭据无效，请重新启动或检查服务');
-        throw new Error(`配置 API HTTP ${configResponse.status}`);
-      }
-      if (configResponse.body) await configResponse.body.cancel();
-      return info;
-    } catch (error) {
-      if (error.name === 'AbortError') throw new Error('检查 AIGate HTTP 6006 连通性超时');
-      throw error;
-    } finally {
-      window.clearTimeout(timeoutId);
-    }
-  }
-
-  function formatAigatePrice(value) {
-    const raw = String(value ?? '').trim();
-    if (!/^\d+$/.test(raw)) return '价格暂不可用';
-    const cents = raw.replace(/^0+(?=\d)/, '').padStart(3, '0');
-    return `¥ ${cents.slice(0, -2)}.${cents.slice(-2)}`;
-  }
-
-  function setSelectOptions(select, items, placeholder, valueOf, labelOf) {
-    while (select.firstChild) select.removeChild(select.firstChild);
-    if (!items.length) {
-      const option = document.createElement('option');
-      option.value = '';
-      option.textContent = placeholder;
-      select.appendChild(option);
-      select.disabled = true;
-      return;
-    }
-    items.forEach(item => {
-      const option = document.createElement('option');
-      option.value = valueOf(item);
-      option.textContent = labelOf(item);
-      select.appendChild(option);
-    });
-    select.disabled = false;
-  }
-
-  async function persistAigateForm() {
-    const nextToken = aigateTokenInput.value.trim();
-    const nextArea = aigateAreaInput.value || '华东一区';
-    const tokenChanged = state.aigateToken !== nextToken;
-    const areaChanged = state.aigateArea !== nextArea;
-    state.aigateToken = nextToken;
-    state.aigateArea = nextArea;
-    if (tokenChanged || areaChanged) {
-      state.aigateInstanceId = '';
-      state.aigateEndpoint = '';
-      state.aigateNonce = '';
-      state.aigateSkus = [];
-      state.aigateImages = [];
-      state.aigateInstances = [];
-    }
-    await storageSet({
-      mangaAigateToken: state.aigateToken,
-      mangaAigateArea: state.aigateArea,
-      mangaAigateSkuName: state.aigateSkuName,
-      mangaAigateImageId: state.aigateImageId,
-      mangaAigateInstanceId: state.aigateInstanceId,
-      mangaAigateEndpoint: state.aigateEndpoint,
-      mangaAigateNonce: state.aigateNonce,
-    });
-  }
-
-  function renderAigateResources() {
-    const lifecycleBusy = state.refreshingAigateResources
-      || state.creatingAigateInstance
-      || state.startingAigateTranslation
-      || state.checkingAigateConnectivity
-      || state.stoppingAigateInstance
-      || state.releasingAigateInstance
-      || state.running || state.paused || state.externalTaskActive;
-    const skus = state.aigateSkus;
-    setSelectOptions(
-      aigateSkuInput,
-      skus,
-      '没有可用 GPU 规格',
-      item => item.skuName,
-      item => `${item.skuName} · ${formatAigatePrice(item.price)}`,
-    );
-    if (skus.some(item => item.skuName === state.aigateSkuName)) {
-      aigateSkuInput.value = state.aigateSkuName;
-    } else {
-      state.aigateSkuName = skus[0]?.skuName || '';
-      aigateSkuInput.value = state.aigateSkuName;
-    }
-
-    const images = state.aigateImages.filter(item => item.areaName === state.aigateArea && item.status === '1');
-    setSelectOptions(
-      aigateImageInput,
-      images,
-      '没有可用个人镜像',
-      item => item.worksId,
-      item => `${item.name}${item.imageVersion ? ` · ${item.imageVersion}` : ''}`,
-    );
-    if (images.some(item => item.worksId === state.aigateImageId)) {
-      aigateImageInput.value = state.aigateImageId;
-    } else {
-      const preferred = images.find(item => item.name === 'comfyPsV7') || images[0];
-      state.aigateImageId = preferred?.worksId || '';
-      aigateImageInput.value = state.aigateImageId;
-    }
-
-    const instances = state.aigateInstances.filter(item =>
-      item.areaName === state.aigateArea && item.operationStatus !== '4' && !state.releasedAigateInstanceIds.has(item.instanceId));
-    setSelectOptions(
-      aigateInstanceInput,
-      instances,
-      '没有可用实例',
-      item => item.instanceId,
-      item => `${item.instanceName} · ${item.statusLabel} · ${item.instanceId}`,
-    );
-    if (instances.some(item => item.instanceId === state.aigateInstanceId)) {
-      aigateInstanceInput.value = state.aigateInstanceId;
-    } else {
-      const nextInstanceId = instances[0]?.instanceId || '';
-      if (state.aigateInstanceId && nextInstanceId !== state.aigateInstanceId) {
-        state.aigateEndpoint = '';
-        state.aigateNonce = '';
-      }
-      state.aigateInstanceId = nextInstanceId;
-      aigateInstanceInput.value = state.aigateInstanceId;
-    }
-
-    aigateTokenInput.disabled = lifecycleBusy;
-    aigateAreaInput.disabled = lifecycleBusy;
-    backendModeInput.disabled = lifecycleBusy;
-    outputFolderInput.disabled = lifecycleBusy;
-    chooseOutputFolderButton.disabled = lifecycleBusy;
-    startBackendButton.disabled = lifecycleBusy;
-    testButton.disabled = lifecycleBusy;
-    if (startLocalServiceButton) startLocalServiceButton.disabled = lifecycleBusy;
-    if (testLocalServiceButton) testLocalServiceButton.disabled = lifecycleBusy;
-    aigateSkuInput.disabled = lifecycleBusy || !skus.length;
-    aigateImageInput.disabled = lifecycleBusy || !images.length;
-    aigateInstanceInput.disabled = lifecycleBusy || !instances.length;
-    refreshAigateButton.disabled = lifecycleBusy;
-    createAigateButton.disabled = lifecycleBusy
-      || !state.aigateSkuName
-      || !state.aigateImageId;
-    startAigateButton.disabled = lifecycleBusy || !state.aigateInstanceId;
-    checkAigateServiceButton.disabled = lifecycleBusy
-      || !state.aigateToken
-      || !state.aigateInstanceId;
-    stopAigateButton.disabled = lifecycleBusy || !state.aigateInstanceId;
-    releaseAigateButton.disabled = lifecycleBusy || !state.aigateToken || !state.aigateInstanceId;
-    startAigateButton.title = '本机先从个人 GitHub 同步默认分支，再通过 SSH 隧道让云端 git pull，之后启动 GPU 翻译服务';
-    checkAigateServiceButton.title = '只检查已运行实例的仓库版本、GPU 环境和 HTTP 6006 连通性，不启动实例或拉取代码';
+  function syncBackendControlAvailability() {
+    const busy = state.running || state.paused || state.externalTaskActive;
+    backendModeInput.disabled = busy;
+    if (endpointInput) endpointInput.disabled = busy;
+    outputFolderInput.disabled = busy;
+    chooseOutputFolderButton.disabled = busy;
+    startBackendButton.disabled = busy;
+    testButton.disabled = busy;
+    if (startLocalServiceButton) startLocalServiceButton.disabled = busy;
+    if (testLocalServiceButton) testLocalServiceButton.disabled = busy;
   }
 
   function renderBackendMode() {
-    const isWindows = state.backendMode === 'windows';
-    aigateControls.hidden = state.backendMode !== 'aigate';
-    if (localControls) localControls.hidden = state.backendMode === 'aigate';
-    startLocalServiceButton.hidden = isWindows;
-    startBackendButton.hidden = state.backendMode !== 'aigate';
-    testButton.hidden = state.backendMode !== 'aigate';
-    chooseOutputFolderButton.hidden = isWindows;
-    endpointInput.value = isWindows ? mangaSettings.windowsEndpoint : DEFAULT_ENDPOINT;
-    $('#output-folder-label').textContent = isWindows ? chrome.i18n.getMessage('mangaWindowsOutput') : chrome.i18n.getMessage('mangaOutput');
-    $('#output-folder-note').textContent = isWindows
-      ? chrome.i18n.getMessage('mangaOutputWindowsHelp')
+    const isCloud = state.backendMode === 'cloud';
+    if (localControls) localControls.hidden = false;
+    if (cloudEndpointField) cloudEndpointField.hidden = !isCloud;
+    startLocalServiceButton.hidden = isCloud;
+    startBackendButton.hidden = true;
+    testButton.hidden = true;
+    chooseOutputFolderButton.hidden = isCloud;
+    if (endpointInput) {
+      endpointInput.value = mangaSettings.cloudEndpoint;
+    }
+    $('#output-folder-label').textContent = isCloud
+      ? chrome.i18n.getMessage('mangaCloudOutput')
+      : chrome.i18n.getMessage('mangaOutput');
+    $('#output-folder-note').textContent = isCloud
+      ? chrome.i18n.getMessage('mangaOutputCloudHelp')
       : chrome.i18n.getMessage('mangaOutputHelp');
-    if (state.view === 'plugin') $('#source-panel-title').textContent = '本地服务与结果保存';
+    if (state.view === 'plugin') {
+      $('#source-panel-title').textContent = chrome.i18n.getMessage('mangaBackendSettingsTitle') || '结果保存与批量设置';
+    }
     const savedSummary = state.taskOutputFolder || state.outputFolder || '未设置（使用 App 当前输出目录）';
-    if (standaloneSummary) standaloneSummary.textContent = chrome.i18n.getMessage('mangaSummary', [mangaSettings.label(state.backendMode), savedSummary]);
-    startBackendButton.textContent = state.backendMode === 'aigate'
-      ? '启动本地结果保存桥' : '启动 App 核心桥接';
-    testButton.textContent = state.backendMode === 'aigate'
-      ? '测试云端与保存桥' : '测试 App 核心桥接';
+    if (standaloneSummary) {
+      standaloneSummary.textContent = chrome.i18n.getMessage('mangaSummary', [mangaSettings.label(state.backendMode), savedSummary]);
+    }
     const note = $('#app-config-note');
     if (note) {
-      note.textContent = state.backendMode === 'aigate'
-        ? '原图将上传到 AIGate；翻译结果回传后由本机共享服务写入所选目录和缓存清单。本地桥仅提供配置与缓存读写，不会执行本地翻译。本机启动前先从你的个人 GitHub 获取最新分支，再通过 SSH 只读隧道供云端 git pull 同步代码。'
-        : isWindows
-          ? chrome.i18n.getMessage('mangaWindowsNote')
-          : chrome.i18n.getMessage('mangaLocalNote');
+      note.textContent = isCloud
+        ? chrome.i18n.getMessage('mangaCloudNote')
+        : chrome.i18n.getMessage('mangaLocalNote');
+    }
+    updateBackendHint();
+  }
+
+  async function saveCloudEndpointFromInput({ quiet = false } = {}) {
+    if (!endpointInput) return true;
+    try {
+      const normalized = mangaSettings.setCloudEndpoint(endpointInput.value);
+      await storageSet({ [mangaSettings.endpointStorageKey]: normalized });
+      endpointInput.value = normalized;
+      updateBackendHint();
+      if (!quiet) {
+        updateLocalServiceStatus(chrome.i18n.getMessage('mangaCloudEndpointSaved', normalized), 'info');
+      }
+      return true;
+    } catch (error) {
+      const message = error.message || chrome.i18n.getMessage('mangaCloudEndpointInvalid');
+      updateLocalServiceStatus(message, 'error');
+      setStatus(message, 'error');
+      return false;
     }
   }
 
@@ -1279,47 +1026,21 @@
       'mangaWindowsOutputFolder',
       'batch_size',
       'mangaBackendMode',
-      'mangaAigateToken',
-      'mangaAigateArea',
-      'mangaAigateSkuName',
-      'mangaAigateImageId',
-      'mangaAigateInstanceId',
-      'mangaAigateEndpoint',
-      'mangaAigateNonce',
-      'mangaWindowsEndpoint',
+      mangaSettings.endpointStorageKey,
     ]);
     state.backendMode = mangaSettings.normalizeMode(saved.mangaBackendMode);
-    if (saved.mangaWindowsEndpoint) mangaSettings.setWindowsEndpoint(saved.mangaWindowsEndpoint);
+    await mangaSettings.loadCloudEndpoint();
     state.outputFolder = String(saved[mangaSettings.outputKey(state.backendMode)] || '').trim();
     outputFolderInput.value = state.outputFolder;
     state.batchSize = normalizePluginBatchSize(saved.batch_size);
     pluginBatchSizeInput.value = String(state.batchSize);
-    state.aigateToken = String(saved.mangaAigateToken || '');
-    state.aigateArea = String(saved.mangaAigateArea || '华东一区');
-    state.aigateSkuName = String(saved.mangaAigateSkuName || '');
-    state.aigateImageId = String(saved.mangaAigateImageId || '');
-    state.aigateInstanceId = String(saved.mangaAigateInstanceId || '');
-    state.aigateEndpoint = String(saved.mangaAigateEndpoint || '');
-    state.aigateNonce = String(saved.mangaAigateNonce || '');
     backendModeInput.value = state.backendMode;
-    aigateTokenInput.value = state.aigateToken;
-    aigateAreaInput.value = state.aigateArea;
-    endpointInput.value = mangaSettings.windowsEndpoint;
     renderBackendMode();
+    syncBackendControlAvailability();
     reportBackendStatus();
     resetBackendLogCursor();
     if (state.view === 'standalone') await showResumeTaskNotice();
     await probeLocalBridge();
-    if (state.view !== 'standalone' && state.backendMode === 'aigate' && state.aigateToken) {
-      refreshAigateResources()
-        .then(() => {
-          if (state.aigateEndpoint && state.aigateNonce) {
-            return checkAigateServiceConnectivity({ automatic: true });
-          }
-          return null;
-        })
-        .catch(error => setAigateStatus(error.message, 'error'));
-    }
   }
 
   function updateLocalServiceStatus(text, kind = 'info') {
@@ -1331,11 +1052,14 @@
   async function probeLocalBridge() {
     const mode = state.backendMode;
     try {
-      if (mode === 'windows') {
-        const info = await mangaSettings.fetchWindowsInfo();
+      if (mode === 'cloud') {
+        const info = await mangaSettings.fetchCloudInfo();
         if (state.backendMode !== mode) return false;
         state.localBridgeReady = true;
-        updateLocalServiceStatus(chrome.i18n.getMessage('mangaWindowsPid', String(info.pid)), 'success');
+        updateLocalServiceStatus(
+          chrome.i18n.getMessage('mangaCloudPid', [new URL(mangaSettings.cloudEndpoint).host, String(info.pid ?? '-')]),
+          'success',
+        );
         reportBackendStatus();
         return true;
       }
@@ -1354,300 +1078,22 @@
     } catch (error) {
       if (state.backendMode !== mode) return false;
       state.localBridgeReady = false;
-      const label = mode === 'windows' ? chrome.i18n.getMessage('mangaWindowsService') : chrome.i18n.getMessage('mangaLocalService');
+      const label = mode === 'cloud'
+        ? chrome.i18n.getMessage('mangaCloudService')
+        : chrome.i18n.getMessage('mangaLocalService');
       updateLocalServiceStatus(chrome.i18n.getMessage('mangaUnavailable', [label, String(error.message || error)]), 'error');
     }
-    if (state.backendMode === 'local') state.remoteServiceReady = state.localBridgeReady;
     reportBackendStatus();
     return state.localBridgeReady;
-  }
-
-  async function refreshAigateResources() {
-    if (state.refreshingAigateResources) return false;
-    state.refreshingAigateResources = true;
-    renderAigateResources();
-    try {
-      await persistAigateForm();
-      if (!state.aigateToken) {
-        setAigateStatus('请填写 AIGate Bearer Token', 'error');
-        return false;
-      }
-      setAigateStatus('正在读取可用 GPU、个人镜像和实例…');
-      const result = await nativeMessage({
-        action: 'aigateResources',
-        token: state.aigateToken,
-        area: state.aigateArea,
-      });
-      if (!result.success) throw new Error(result.error || '读取云扉资源失败');
-      state.aigateSkus = Array.isArray(result.skus) ? result.skus : [];
-      state.aigateImages = Array.isArray(result.images) ? result.images : [];
-      state.aigateInstances = Array.isArray(result.instances) ? result.instances : [];
-      renderAigateResources();
-      await persistAigateForm();
-      setAigateStatus(`已读取 ${state.aigateSkus.length} 个 GPU 规格、${state.aigateImages.length} 个个人镜像和 ${state.aigateInstances.length} 个实例`, 'success');
-      return true;
-    } catch (error) {
-      setAigateStatus(`读取云扉资源失败：${error.message || error}`, 'error');
-      return false;
-    } finally {
-      state.refreshingAigateResources = false;
-      renderAigateResources();
-    }
-  }
-
-  async function startAigateTranslation(instanceId) {
-    if (state.running || state.paused || state.externalTaskActive) return false;
-    const selectedInstanceId = String(instanceId || state.aigateInstanceId || '').trim();
-    await persistAigateForm();
-    if (!state.aigateToken || !selectedInstanceId) {
-      setAigateStatus('请填写 Token 并选择一个云扉实例', 'error');
-      return false;
-    }
-    state.startingAigateTranslation = true;
-    renderAigateResources();
-    setAigateStatus('正在准备 AIGate 翻译服务…');
-    let serviceStarted = false;
-    try {
-      const result = await nativeRequestWithProgress({
-        action: 'aigateStartTranslation',
-        token: state.aigateToken,
-        instanceId: selectedInstanceId,
-        nonce: state.aigateNonce,
-      }, message => setAigateStatus(message));
-      if (!result.success) throw new Error(result.error || '启动 AIGate 翻译服务失败');
-      const gpu = validateAigateGpu(result.gpu);
-      const revision = String(result.revision || '').trim();
-      if (!/^[a-f0-9]{7,40}$/i.test(revision)) {
-        throw new Error('云端服务未确认 git pull 后的漫画翻译仓库版本');
-      }
-      serviceStarted = true;
-      state.aigateInstanceId = selectedInstanceId;
-      state.aigateEndpoint = normalizeAigateEndpoint(result.endpoint);
-      state.aigateNonce = String(result.nonce || '');
-      state.backendMode = 'aigate';
-      backendModeInput.value = 'aigate';
-      renderBackendMode();
-      await storageSet({
-        mangaBackendMode: 'aigate',
-        mangaAigateToken: state.aigateToken,
-        mangaAigateArea: state.aigateArea,
-        mangaAigateSkuName: state.aigateSkuName,
-        mangaAigateImageId: state.aigateImageId,
-        mangaAigateInstanceId: state.aigateInstanceId,
-        mangaAigateEndpoint: state.aigateEndpoint,
-        mangaAigateNonce: state.aigateNonce,
-      });
-      resetBackendLogCursor();
-      const backendInfo = await fetchAigateBackendInfo(state.aigateEndpoint, state.aigateNonce);
-      state.remoteServiceReady = true;
-      reportBackendStatus();
-      const syncStatus = result.sourceUpdated ? '已拉取新提交' : '仓库已是最新';
-      setAigateStatus(`${aigateGpuSummary(gpu)} 服务已就绪 · manga-translator-ui ${revision}（${syncStatus}）；HTTP 6006 与配置 API v${backendInfo.configApiVersion} 正常`, 'success');
-      return true;
-    } catch (error) {
-      state.remoteServiceReady = false;
-      reportBackendStatus();
-      setAigateStatus(
-        serviceStarted
-          ? `云端进程已启动，但页面连通性确认或状态保存失败：${error.message || error}。可点击“检查连通性”重试`
-          : String(error.message || error).startsWith('启动云端翻译服务失败：')
-            ? String(error.message || error)
-            : `启动云端翻译服务失败：${error.message || error}`,
-        'error',
-      );
-      return false;
-    } finally {
-      state.startingAigateTranslation = false;
-      refreshAigateButton.disabled = false;
-      renderAigateResources();
-    }
-  }
-
-  async function checkAigateServiceConnectivity({ automatic = false } = {}) {
-    if (!automatic && (state.running || state.paused || state.externalTaskActive)) return false;
-    let endpoint = state.aigateEndpoint;
-    let nonce = state.aigateNonce;
-    if (!state.aigateToken || !state.aigateInstanceId) {
-      if (!automatic) setAigateStatus('请填写 AIGate Token 并选择一个已有实例', 'error');
-      return false;
-    }
-    state.checkingAigateConnectivity = true;
-    renderAigateResources();
-    setAigateStatus('正在检查所选实例上的翻译进程和 HTTP 6006 连通性…');
-    try {
-      const result = await nativeRequestWithProgress({
-        action: 'aigateCheckTranslation',
-        token: state.aigateToken,
-        instanceId: state.aigateInstanceId,
-      }, message => setAigateStatus(message));
-      if (!result.success) throw new Error(result.error || '检查云端翻译服务失败');
-      const gpu = validateAigateGpu(result.gpu);
-      endpoint = normalizeAigateEndpoint(result.endpoint);
-      nonce = String(result.nonce || '').trim();
-      if (nonce.length < 24) throw new Error('云端服务未返回有效访问凭据');
-      state.aigateEndpoint = endpoint;
-      state.aigateNonce = nonce;
-      await storageSet({
-        mangaAigateEndpoint: endpoint,
-        mangaAigateNonce: nonce,
-      });
-      const info = await fetchAigateBackendInfo(endpoint, nonce);
-      state.remoteServiceReady = true;
-      reportBackendStatus();
-      const revision = String(result.revision || '').trim();
-      setAigateStatus(`${aigateGpuSummary(gpu)} 翻译服务已就绪 · 云端代码 ${revision || '版本未知'} · HTTP 6006 与配置 API v${info.configApiVersion} 正常`, 'success');
-      return true;
-    } catch (error) {
-      state.remoteServiceReady = false;
-      reportBackendStatus();
-      setAigateStatus(`云端服务连通性检查失败：${error.message || error}`, 'error');
-      return false;
-    } finally {
-      state.checkingAigateConnectivity = false;
-      renderAigateResources();
-    }
-  }
-
-  async function createAigateInstance() {
-    if (state.creatingAigateInstance || state.running || state.paused || state.externalTaskActive) return;
-    state.creatingAigateInstance = true;
-    renderAigateResources();
-    try {
-      await persistAigateForm();
-      const sku = state.aigateSkus.find(item => item.skuName === state.aigateSkuName);
-      const image = state.aigateImages.find(item => item.worksId === state.aigateImageId);
-      if (!state.aigateToken || !sku || !image) {
-        setAigateStatus('请刷新云扉资源并选择可用 GPU 规格和个人镜像', 'error');
-        return;
-      }
-      const price = formatAigatePrice(sku.price);
-      if (!window.confirm(`创建 1 台 ${sku.skuName} 云扉实例（${price}），使用镜像 ${image.name}？云扉会按其当前计费规则计费。`)) return;
-      createAigateButton.disabled = true;
-      refreshAigateButton.disabled = true;
-      setAigateStatus(`正在创建 ${sku.skuName} 实例…`);
-      const created = await nativeMessage({
-        action: 'aigateCreateInstance',
-        token: state.aigateToken,
-        area: state.aigateArea,
-        skuName: sku.skuName,
-        imageId: image.worksId,
-        imageType: '3',
-      });
-      if (!created.success || !created.instanceId) {
-        throw new Error(created.error || '云扉未返回实例 ID');
-      }
-      state.aigateInstanceId = String(created.instanceId);
-      state.aigateInstances = [
-        {
-          instanceId: state.aigateInstanceId,
-          instanceName: String(created.instanceName || '新建实例'),
-          operationStatus: '1',
-          statusLabel: '创建中',
-          areaName: state.aigateArea,
-        },
-        ...state.aigateInstances.filter(item => item.instanceId !== state.aigateInstanceId),
-      ];
-      renderAigateResources();
-      await storageSet({
-        mangaAigateToken: state.aigateToken,
-        mangaAigateArea: state.aigateArea,
-        mangaAigateSkuName: state.aigateSkuName,
-        mangaAigateImageId: state.aigateImageId,
-        mangaAigateInstanceId: state.aigateInstanceId,
-        mangaAigateEndpoint: '',
-        mangaAigateNonce: '',
-      });
-      setAigateStatus(`实例 ${state.aigateInstanceId} 已创建，正在等待并启动翻译服务…`);
-      await startAigateTranslation(state.aigateInstanceId);
-    } catch (error) {
-      setAigateStatus(`创建云扉实例失败：${error.message || error}`, 'error');
-    } finally {
-      state.creatingAigateInstance = false;
-      refreshAigateButton.disabled = false;
-      renderAigateResources();
-    }
-  }
-
-  async function stopAigateInstance() {
-    if (state.refreshingAigateResources
-      || state.creatingAigateInstance
-      || state.startingAigateTranslation
-      || state.checkingAigateConnectivity
-      || state.stoppingAigateInstance
-      || state.releasingAigateInstance
-      || state.running || state.paused || state.externalTaskActive) return;
-    const instanceId = String(aigateInstanceInput.value || state.aigateInstanceId || '').trim();
-    if (!state.aigateToken || !instanceId) return;
-    if (!window.confirm(`关闭实例 ${instanceId}？实例会停止，但仍保留在云扉账户中，可稍后重新启动。`)) return;
-    state.stoppingAigateInstance = true;
-    renderAigateResources();
-    try {
-      await persistAigateForm();
-      const result = await nativeMessage({
-        action: 'aigateStopInstance',
-        token: state.aigateToken,
-        instanceId,
-      });
-      if (!result.success) throw new Error(result.error || '停止云扉实例失败');
-      state.aigateEndpoint = '';
-      state.aigateNonce = '';
-      state.remoteServiceReady = false;
-      await storageSet({ mangaAigateEndpoint: '', mangaAigateNonce: '' });
-      setAigateStatus(`已请求停止实例 ${instanceId}；共享盘数据保留`, 'success');
-      reportBackendStatus();
-      const refreshed = await refreshAigateResources();
-      setAigateStatus(refreshed
-        ? `已请求停止实例 ${instanceId}；实例仍保留，可稍后启动`
-        : `已请求停止实例 ${instanceId}；资源列表刷新失败，请稍后重试`, refreshed ? 'success' : 'info');
-    } catch (error) {
-      setAigateStatus(`停止云扉实例失败：${error.message || error}`, 'error');
-    } finally {
-      state.stoppingAigateInstance = false;
-      renderAigateResources();
-    }
-  }
-
-  async function releaseAigateInstance() {
-    if (state.running || state.paused || state.externalTaskActive || state.refreshingAigateResources
-      || state.creatingAigateInstance || state.startingAigateTranslation || state.checkingAigateConnectivity
-      || state.stoppingAigateInstance || state.releasingAigateInstance) return;
-    const instanceId = String(aigateInstanceInput.value || state.aigateInstanceId || '').trim();
-    if (!state.aigateToken || !instanceId) return;
-    if (!window.confirm(`释放实例 ${instanceId}？此操作会删除该实例，无法通过启动操作恢复。`)) return;
-    state.releasingAigateInstance = true;
-    renderAigateResources();
-    setAigateStatus(`正在释放实例 ${instanceId}…`);
-    try {
-      const result = await nativeMessage({ action: 'aigateReleaseInstance', token: state.aigateToken, instanceId });
-      if (!result.success) throw new Error(result.error || '释放云扉实例失败');
-      state.aigateInstanceId = '';
-      state.aigateEndpoint = '';
-      state.aigateNonce = '';
-      state.remoteServiceReady = false;
-      state.releasedAigateInstanceIds.add(instanceId);
-      await storageSet({ mangaAigateInstanceId: '', mangaAigateEndpoint: '', mangaAigateNonce: '' });
-      const refreshed = await refreshAigateResources();
-      setAigateStatus(refreshed
-        ? `实例 ${instanceId} 已释放，资源列表已更新`
-        : `实例 ${instanceId} 已释放；资源列表刷新失败，请稍后重新读取`, refreshed ? 'success' : 'info');
-      if (state.aigateInstanceId === instanceId) state.aigateInstanceId = '';
-      await storageSet({ mangaAigateInstanceId: state.aigateInstanceId });
-    } catch (error) {
-      setAigateStatus(`释放实例失败，保留当前实例选择：${error.message || error}`, 'error');
-    } finally {
-      state.releasingAigateInstance = false;
-      renderAigateResources();
-      reportBackendStatus();
-    }
   }
 
   async function ensureBackendAvailable() {
     const mode = state.backendMode;
     const localEndpoint = DEFAULT_ENDPOINT;
     try {
-      if (mode === 'windows') {
-        if (!(await probeLocalBridge())) throw new Error(chrome.i18n.getMessage('mangaCheckWindows'));
-        return { mode, endpoint: mangaSettings.windowsEndpoint, nonce: '' };
+      if (mode === 'cloud') {
+        if (!(await probeLocalBridge())) throw new Error(chrome.i18n.getMessage('mangaCheckCloud'));
+        return { mode, endpoint: mangaSettings.cloudEndpoint };
       }
       let localReady = false;
       try {
@@ -1663,29 +1109,10 @@
         localReady = false;
       }
       state.localBridgeReady = localReady;
-      if (!localReady) throw new Error('本地保存桥未运行；请使用插件配置页的“启动本地服务”后重试');
-
-      if (mode === 'local') {
-        state.remoteServiceReady = true;
-        reportBackendStatus();
-        return { mode, endpoint: localEndpoint, nonce: '' };
-      }
-
-      const saved = await storageGet(['mangaAigateEndpoint', 'mangaAigateNonce']);
-      let remoteEndpoint;
-      try {
-        remoteEndpoint = normalizeAigateEndpoint(saved.mangaAigateEndpoint);
-      } catch (error) {
-        throw new Error(error.message || '请先在上方启动 AIGate 翻译服务');
-      }
-      const nonce = String(saved.mangaAigateNonce || '').trim();
-      if (nonce.length < 24) throw new Error('AIGate 服务凭据已失效，请重新启动云端服务');
-      await fetchAigateBackendInfo(remoteEndpoint, nonce);
-      state.remoteServiceReady = true;
+      if (!localReady) throw new Error('本地服务未运行；请使用插件配置页的“启动本地服务”后重试');
       reportBackendStatus();
-      return { mode, endpoint: remoteEndpoint, nonce };
+      return { mode, endpoint: localEndpoint };
     } catch (error) {
-      if (mode === 'aigate') state.remoteServiceReady = false;
       reportBackendStatus();
       setStatus(chrome.i18n.getMessage('mangaBackendUnavailable', [mangaSettings.label(mode), error.message]), 'error');
       return false;
@@ -1749,8 +1176,7 @@
     const sourceBlob = await fetchImage(item);
     const image = arrayBufferToBase64(await sourceBlob.arrayBuffer());
 
-    updateImageStatus(index, backend.mode === 'aigate'
-      ? '正在上传到 AIGate 并翻译…' : '正在 OCR、擦除并排版…', 'processing');
+    updateImageStatus(index, '正在 OCR、擦除并排版…', 'processing');
     const response = await fetch(`${backend.endpoint}${TRANSLATE_PATH}`, {
       method: 'POST',
       body: JSON.stringify({
@@ -1760,14 +1186,11 @@
         taskId: state.taskId,
         pageIndex: index,
         sourceUrl: state.sourceUrl,
-        outputFolder: backend.mode !== 'aigate'
-          ? (state.taskOutputFolder || state.outputFolder || undefined)
-          : AIGATE_TEMP_OUTPUT_FOLDER,
+        outputFolder: state.taskOutputFolder || state.outputFolder || undefined,
         configRevision: state.configRevision,
       }),
       headers: {
         'Content-Type': 'application/json',
-        ...(backend.mode === 'aigate' ? { 'X-Nonce': backend.nonce } : {}),
       },
       cache: 'no-store',
     });
@@ -1779,88 +1202,12 @@
     item.blob = resultBlob;
     item.resultUrl = URL.createObjectURL(resultBlob);
     item.resultDataUrl = await blobToDataUrl(resultBlob);
-    if (backend.mode === 'aigate') {
-      item.pendingSaveOutputFolder = state.taskOutputFolder || state.outputFolder;
-      const saveResponse = await fetch(
-        `${DEFAULT_ENDPOINT}/cache/task/${encodeURIComponent(state.taskId)}/image/${index}`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            image: item.resultDataUrl.split(',', 2)[1],
-            filename: item.name,
-            imageUrl: item.imageUrl || item.url,
-            sourceUrl: state.sourceUrl,
-            outputFolder: item.pendingSaveOutputFolder || undefined,
-          }),
-          headers: { 'Content-Type': 'application/json' },
-          cache: 'no-store',
-        },
-      );
-      if (!saveResponse.ok) {
-        const detail = await saveResponse.text();
-        item.pendingSave = true;
-        saveImagesButton.disabled = false;
-        $('#retry-save-images').hidden = false;
-        throw new Error(`AIGate 已返回译图，但本地保存失败（HTTP ${saveResponse.status}）：${detail.slice(0, 160)}`);
-      }
-      const saved = await saveResponse.json();
-      item.savedPath = saved.path || '';
-      item.pendingSave = false;
-    }
     item.saved = true;
     const card = imageGrid.querySelector(`[data-index="${index}"]`);
     card.querySelector('img').src = item.resultUrl;
-    updateImageStatus(index, backend.mode === 'aigate' ? '翻译完成并保存到本地' : '翻译完成，已写入保存目录', 'done');
+    updateImageStatus(index, '翻译完成，已写入保存目录', 'done');
     saveImagesButton.disabled = false;
     await saveIndependentTaskRecord(state.sourceKind);
-  }
-
-  async function retrySaveImages() {
-    const pending = state.images.map((item, index) => ({ item, index })).filter(({ item }) => item.pendingSave && item.resultDataUrl);
-    if (!pending.length) return;
-    try {
-      const infoResponse = await fetch(`${DEFAULT_ENDPOINT}/backend_info`, { cache: 'no-store' });
-      if (!infoResponse.ok) throw new Error(`HTTP ${infoResponse.status}`);
-      const info = await infoResponse.json();
-      if (info?.service !== 'manga-translator-ui' || info?.mode !== 'shared' || info?.protocol !== SHARED_BACKEND_PROTOCOL) {
-        throw new Error('本地共享保存服务身份不匹配');
-      }
-      state.localBridgeReady = true;
-      reportBackendStatus();
-    } catch (error) {
-      state.localBridgeReady = false;
-      reportBackendStatus();
-      setStatus(`本地保存桥不可用：${error.message}。请先启动本地服务后重试保存。`, 'error');
-      return;
-    }
-    for (const { item, index } of pending) {
-      updateImageStatus(index, '正在重试本地保存…', 'processing');
-      try {
-        const response = await fetch(`${DEFAULT_ENDPOINT}/cache/task/${encodeURIComponent(state.taskId)}/image/${index}`, {
-          method: 'POST',
-          body: JSON.stringify({
-            image: item.resultDataUrl.split(',', 2)[1],
-            filename: item.name,
-            imageUrl: item.imageUrl || item.url,
-            sourceUrl: state.sourceUrl,
-            outputFolder: item.pendingSaveOutputFolder || undefined,
-          }),
-          headers: { 'Content-Type': 'application/json' },
-          cache: 'no-store',
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}: ${(await response.text()).slice(0, 140)}`);
-        const saved = await response.json();
-        item.savedPath = saved.path || '';
-        item.pendingSave = false;
-        item.saved = true;
-        updateImageStatus(index, '译图已保存到本地', 'done');
-      } catch (error) {
-        updateImageStatus(index, `待保存：${error.message || error}`, 'error');
-      }
-    }
-    const stillPending = state.images.some(item => item.pendingSave);
-    $('#retry-save-images').hidden = !stillPending;
-    setStatus(stillPending ? '仍有译图待保存，可再次重试' : '译图已保存到本地', stillPending ? 'error' : 'success');
   }
 
   function saveTranslatedImages() {
@@ -1973,12 +1320,11 @@
     if (state.running || !state.images.length) return;
     const indexes = state.images.map((item, index) => ({ item, index }))
       .filter(({ item }) => retryFailed
-        ? item.status === 'error' && !item.pendingSave
-        : !item.resultDataUrl && !item.pendingSave)
+        ? item.status === 'error'
+        : !item.resultDataUrl)
       .map(({ index }) => index);
     if (!indexes.length) {
-      if (state.images.some(item => item.pendingSave)) setStatus('有已返回的译图等待保存，请使用“重试保存译图”', 'info');
-      else setStatus('所有图片均已有译图', 'success');
+      setStatus('所有图片均已有译图', 'success');
       return;
     }
     await state.outputFolderReady;
@@ -2010,7 +1356,7 @@
     setProgress(completed, state.images.length);
     setStatus(retryFailed ? `重试 ${indexes.length} 张失败图片…` : '开始处理图片…');
     reportTaskStatus(true, completed, state.images.length);
-    renderAigateResources();
+    syncBackendControlAvailability();
     try {
       for (const index of indexes) {
         while (state.paused && state.running) {
@@ -2030,10 +1376,8 @@
       downloadButton.disabled = successCount === 0;
       saveImagesButton.disabled = successCount === 0;
       const missingCount = state.images.length - successCount;
-      const pendingCount = state.images.filter(item => item.pendingSave).length;
-      setStatus(`处理完成：${successCount} 张成功，${missingCount} 张缺失${pendingCount ? `，${pendingCount} 张待保存` : ''}`, successCount ? 'success' : 'error');
-      $('#retry-failed-images').hidden = !state.images.some(item => item.status === 'error' && !item.pendingSave);
-      $('#retry-save-images').hidden = pendingCount === 0;
+      setStatus(`处理完成：${successCount} 张成功，${missingCount} 张缺失`, successCount ? 'success' : 'error');
+      $('#retry-failed-images').hidden = !state.images.some(item => item.status === 'error');
     } finally {
       state.running = false;
       state.paused = false;
@@ -2041,7 +1385,7 @@
       testButton.disabled = false;
       startBackendButton.disabled = false;
       updatePauseButton();
-      renderAigateResources();
+      syncBackendControlAvailability();
       reportTaskStatus(false, state.images.filter(item => item.resultDataUrl).length, state.images.length);
       await saveIndependentTaskRecord(state.sourceKind);
     }
@@ -2052,7 +1396,7 @@
     state.paused = !state.paused;
     updatePauseButton();
     reportTaskStatus(true, Number(progressText.textContent.split('/')[0]) || 0, state.images.length);
-    renderAigateResources();
+    syncBackendControlAvailability();
     if (state.paused) {
       setStatus(`正在完成当前图片；完成后暂停（${progressText.textContent}）`, 'info');
     } else {
@@ -2062,16 +1406,13 @@
 
   async function testServer() {
     testButton.disabled = true;
-    setStatus(state.backendMode === 'aigate' ? '正在检查本地保存桥和 AIGate 服务…' : '正在连接本地后端…');
+    setStatus(chrome.i18n.getMessage('mangaConnecting', mangaSettings.label(state.backendMode)));
     try {
       const backend = await ensureBackendAvailable();
       if (!backend) return;
-      setStatus(backend.mode === 'aigate'
-        ? `AIGate 云端翻译服务和本地保存桥已连接：${backend.endpoint}`
-        : '本地 App 核心桥接已连接', 'success');
+      setStatus(chrome.i18n.getMessage('mangaConnected', mangaSettings.label(backend.mode)), 'success');
     } catch (error) {
       state.localBridgeReady = false;
-      state.remoteServiceReady = false;
       reportBackendStatus();
       setStatus(`翻译后端连接失败：${error.message}`, 'error');
     } finally {
@@ -2242,7 +1583,6 @@
     state.logSource = 'current';
     logSourceInput.value = 'current';
     state.localBridgeReady = false;
-    state.remoteServiceReady = false;
     reportBackendStatus();
     resetBackendLogCursor();
     try {
@@ -2255,46 +1595,7 @@
     }
     if (state.backendMode !== mode) return;
     await probeLocalBridge();
-    if (state.backendMode === 'aigate' && state.aigateToken) await refreshAigateResources();
   });
-  aigateTokenInput.addEventListener('change', async () => {
-    await persistAigateForm();
-    renderAigateResources();
-  });
-  aigateAreaInput.addEventListener('change', async () => {
-    await persistAigateForm();
-    renderAigateResources();
-    if (state.aigateToken) await refreshAigateResources();
-  });
-  aigateSkuInput.addEventListener('change', async () => {
-    state.aigateSkuName = aigateSkuInput.value;
-    await persistAigateForm();
-  });
-  aigateImageInput.addEventListener('change', async () => {
-    state.aigateImageId = aigateImageInput.value;
-    await persistAigateForm();
-  });
-  aigateInstanceInput.addEventListener('change', async () => {
-    if (state.running || state.paused || state.externalTaskActive) {
-      aigateInstanceInput.value = state.aigateInstanceId;
-      return;
-    }
-    const nextInstanceId = aigateInstanceInput.value;
-    if (state.aigateInstanceId !== nextInstanceId) {
-      state.aigateEndpoint = '';
-      state.aigateNonce = '';
-    }
-    state.aigateInstanceId = nextInstanceId;
-    await persistAigateForm();
-    renderAigateResources();
-    if (state.backendMode === 'aigate') resetBackendLogCursor();
-  });
-  refreshAigateButton.addEventListener('click', refreshAigateResources);
-  createAigateButton.addEventListener('click', createAigateInstance);
-  startAigateButton.addEventListener('click', () => startAigateTranslation());
-  checkAigateServiceButton.addEventListener('click', () => checkAigateServiceConnectivity());
-  stopAigateButton.addEventListener('click', stopAigateInstance);
-  releaseAigateButton.addEventListener('click', releaseAigateInstance);
   chooseOutputFolderButton.addEventListener('click', async () => {
     chooseOutputFolderButton.disabled = true;
     try {
@@ -2336,13 +1637,19 @@
   });
   testLocalServiceButton.addEventListener('click', async () => {
     testLocalServiceButton.disabled = true;
-    setStatus(chrome.i18n.getMessage('mangaConnecting', mangaSettings.label(state.backendMode)));
     try {
+      if (state.backendMode === 'cloud') {
+        const saved = await saveCloudEndpointFromInput({ quiet: true });
+        if (!saved) return;
+      }
+      setStatus(chrome.i18n.getMessage('mangaConnecting', mangaSettings.label(state.backendMode)));
       const connected = await probeLocalBridge();
       setStatus(
-        connected ? chrome.i18n.getMessage('mangaConnected', mangaSettings.label(state.backendMode))
-          : state.backendMode === 'windows' ? chrome.i18n.getMessage('mangaReconnectWindows')
-          : chrome.i18n.getMessage('mangaReconnectLocal'),
+        connected
+          ? chrome.i18n.getMessage('mangaConnected', mangaSettings.label(state.backendMode))
+          : state.backendMode === 'cloud'
+            ? chrome.i18n.getMessage('mangaReconnectCloud')
+            : chrome.i18n.getMessage('mangaReconnectLocal'),
         connected ? 'success' : 'error',
       );
     } finally {
@@ -2352,7 +1659,6 @@
   pauseTranslationButton.addEventListener('click', togglePause);
   translateButton.addEventListener('click', translateChapter);
   retryFailedButton.addEventListener('click', () => translateChapter({ retryFailed: true }));
-  $('#retry-save-images').addEventListener('click', retrySaveImages);
   saveImagesButton.addEventListener('click', saveTranslatedImages);
   downloadButton.addEventListener('click', downloadTranslatedHtml);
   chrome.storage.onChanged?.addListener((changes, areaName) => {
@@ -2369,9 +1675,25 @@
         state.backendMode = nextMode;
         backendModeInput.value = nextMode;
         state.localBridgeReady = false;
-        state.remoteServiceReady = false;
         state.logSource = 'current';
         logSourceInput.value = 'current';
+        resetBackendLogCursor();
+        backendChanged = true;
+      }
+    }
+    if (changes[mangaSettings.endpointStorageKey]) {
+      const rawEndpoint = changes[mangaSettings.endpointStorageKey].newValue;
+      if (rawEndpoint) {
+        try {
+          mangaSettings.setCloudEndpoint(rawEndpoint);
+        } catch {
+          // Keep current endpoint if storage has invalid value
+        }
+      }
+      if (endpointInput) endpointInput.value = mangaSettings.cloudEndpoint;
+      updateBackendHint();
+      if (state.backendMode === 'cloud') {
+        state.localBridgeReady = false;
         resetBackendLogCursor();
         backendChanged = true;
       }
@@ -2385,37 +1707,12 @@
         saveIndependentTaskRecord(state.sourceKind).catch(error => setStatus(`更新任务保存目录失败：${error.message || error}`, 'error'));
       }
     }
-    if (changes.mangaAigateToken) {
-      state.aigateToken = String(changes.mangaAigateToken.newValue || '');
-      aigateTokenInput.value = state.aigateToken;
-    }
-    if (changes.mangaAigateArea) {
-      state.aigateArea = String(changes.mangaAigateArea.newValue || '华东一区');
-      aigateAreaInput.value = state.aigateArea;
-    }
-    if (changes.mangaAigateSkuName) state.aigateSkuName = String(changes.mangaAigateSkuName.newValue || '');
-    if (changes.mangaAigateImageId) state.aigateImageId = String(changes.mangaAigateImageId.newValue || '');
-    if (changes.mangaAigateInstanceId) {
-      state.aigateInstanceId = String(changes.mangaAigateInstanceId.newValue || '');
-      backendChanged = true;
-    }
-    if (changes.mangaAigateEndpoint) {
-      state.aigateEndpoint = String(changes.mangaAigateEndpoint.newValue || '');
-      state.remoteServiceReady = false;
-      backendChanged = true;
-    }
-    if (changes.mangaAigateNonce) {
-      state.aigateNonce = String(changes.mangaAigateNonce.newValue || '');
-      state.remoteServiceReady = false;
-      backendChanged = true;
-    }
     renderBackendMode();
-    renderAigateResources();
+    syncBackendControlAvailability();
     if (backendChanged) {
       reportBackendStatus();
       if (changes.mangaBackendMode) loadBackendOutputFolder(state.backendMode).catch(error => setStatus(error.message, 'error'));
       probeLocalBridge();
-      if (state.backendMode === 'aigate' && state.view !== 'standalone') resetBackendLogCursor();
     }
   });
   document.querySelectorAll('[data-preview-mode]').forEach(button => button.addEventListener('click', () => {
@@ -2447,24 +1744,23 @@
       document.documentElement.dataset.theme = event.data.theme === 'light' ? 'light' : 'dark';
     } else if (event.data.type === 'workbenchTaskStatus') {
       state.externalTaskActive = Boolean(event.data.active && state.view !== 'standalone');
-      renderAigateResources();
+      syncBackendControlAvailability();
     }
   });
-  endpointInput.value = DEFAULT_ENDPOINT;
   state.outputFolderReady = initializeBackendSettings().catch(error => {
-    setAigateStatus(`读取翻译后端设置失败：${error.message || error}`, 'error');
+    updateLocalServiceStatus(`读取翻译后端设置失败：${error.message || error}`, 'error');
   });
   endpointInput.addEventListener('change', async () => {
-    try {
-      mangaSettings.setWindowsEndpoint(endpointInput.value);
-      await storageSet({ mangaWindowsEndpoint: mangaSettings.windowsEndpoint });
-      endpointInput.value = mangaSettings.windowsEndpoint;
-      setAigateStatus('翻译后端地址已保存', 'success');
-    } catch (error) {
-      endpointInput.value = mangaSettings.windowsEndpoint;
-      setAigateStatus(error.message || '翻译后端地址无效', 'error');
-    }
+    const saved = await saveCloudEndpointFromInput();
+    if (!saved) return;
     resetBackendLogCursor();
+    if (state.backendMode === 'cloud') await probeLocalBridge();
+  });
+  endpointInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      endpointInput.blur();
+    }
   });
   updatePauseButton();
   setProgress(0, 0);
