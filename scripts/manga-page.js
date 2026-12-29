@@ -316,6 +316,47 @@
     return `manga-${(first >>> 0).toString(16).padStart(8, '0')}${(second >>> 0).toString(16).padStart(8, '0')}`;
   }
 
+  function createRunId() {
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+    return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  }
+
+  function chapterGenerationKey(baseTaskId) {
+    return `mangaChapterGeneration:${baseTaskId}`;
+  }
+
+  async function loadChapterTaskId(baseTaskId) {
+    const key = chapterGenerationKey(baseTaskId);
+    try {
+      const saved = await new Promise((resolve, reject) => {
+        chrome.storage.local.get(key, value => {
+          const error = chrome.runtime.lastError;
+          if (error) reject(new Error(error.message));
+          else resolve(value?.[key]);
+        });
+      });
+      const suffix = typeof saved === 'string' && saved.startsWith(`${baseTaskId}-`)
+        ? saved.slice(baseTaskId.length + 1)
+        : '';
+      if (/^[a-z0-9-]{8,96}$/i.test(suffix)) return saved;
+    } catch (error) {
+      console.warn('[漫画翻译] 无法读取章节缓存版本:', error);
+    }
+    return baseTaskId;
+  }
+
+  async function startFreshChapterTask(baseTaskId) {
+    const taskId = `${baseTaskId}-${createRunId()}`;
+    await new Promise((resolve, reject) => {
+      chrome.storage.local.set({ [chapterGenerationKey(baseTaskId)]: taskId }, () => {
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve();
+      });
+    });
+    return taskId;
+  }
+
   function isImageUrl(value) {
     return /^https?:\/\//i.test(value) && IMAGE_PATTERN.test(value);
   }
@@ -529,7 +570,9 @@
     // compete with background.js on slow proxies.
     try {
       const el = resolveLiveImageElement(entry);
-      if (el && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0) {
+      // A cached result can still be the decoded image after its src is reset.
+      if (el && normaliseUrl(el.currentSrc) === entry.url
+        && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0) {
         const canvas = document.createElement('canvas');
         canvas.width = el.naturalWidth;
         canvas.height = el.naturalHeight;
@@ -647,7 +690,9 @@
       };
     });
     const sourceUrl = normaliseSourceUrl(location.href);
-    state.taskId = createTaskId(sourceUrl, imageUrls);
+    const baseTaskId = createTaskId(sourceUrl, imageUrls);
+    state.taskId = await loadChapterTaskId(baseTaskId);
+    if (document.getElementById('immersive-translate-manga-entry')) return;
     const nextChapterUrl = buildManga18NextChapterUrl(manga18ChapterInfo);
 
     function markEntrySucceeded(entry, { cached = false, quiet = false } = {}) {
@@ -1064,7 +1109,7 @@
         }
 
         const sourceUrl = normaliseSourceUrl(resolvedUrl);
-        const taskId = createTaskId(sourceUrl, imageUrls);
+        const taskId = await loadChapterTaskId(createTaskId(sourceUrl, imageUrls));
         const usedNames = new Set();
         const entries = imageUrls.map((url, index) => ({
           url,
@@ -1425,11 +1470,6 @@
     }
   }
 
-  function createRunId() {
-    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-    return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-  }
-
   function setProgressBackend(task, mode, version) {
     if (!task) return;
     task.backend = MangaBackendSettings.normalizeMode(mode);
@@ -1785,7 +1825,7 @@
   const currentChapterLabel = manga18ChapterInfo
     ? `本章 第 ${manga18ChapterInfo.chapterNumber} 话`
     : '本章';
-  const currentProgressTask = createProgressTask(state.taskId, currentChapterLabel, state.entries);
+  let currentProgressTask = createProgressTask(state.taskId, currentChapterLabel, state.entries);
   setActiveProgressTask(currentProgressTask.taskId);
   syncSavedBackendBadge();
   chrome.storage.onChanged?.addListener((changes, areaName) => {
@@ -2583,32 +2623,9 @@
   }
 
   async function translateCurrentPage() {
-    if (state.running) return;
-    // 整章重新翻译时丢弃排队中的缓存恢复，避免恢复结果和新的翻译结果互相覆盖。
-    cancelPendingCacheRestores();
-    setActiveProgressTask(currentProgressTask.taskId);
-    currentProgressTask.currentRunId = '';
-    currentProgressTask.batchPageIndices = [];
-    currentProgressTask.activeRunPageIndices = [];
-    currentProgressTask.lastSequence = 0;
-    currentProgressTask.pages.forEach(page => {
-      page.outcome = 'pending';
-      page.lastError = '';
-      page.stages = Object.fromEntries(PROGRESS_STAGES.map(stageName => [stageName, emptyStageProgress()]));
-    });
-    updateProgressView();
+    if (state.running || state.cacheChecking) return;
     state.running = true;
     state.paused = false;
-    state.translated = 0;
-    state.failed = 0;
-    state.cacheRestored = false;
-    state.cacheAvailable = false;
-    setAllImageSources(false);
-    state.entries.forEach(entry => {
-      entry.cached = false;
-      entry.completed = false;
-      entry.failed = false;
-    });
     resetProcessingClock();
     setRunningControls();
     setStatus('正在连接翻译后端…');
@@ -2616,6 +2633,29 @@
     try {
       const ready = await sendMessage({ action: 'prepareMangaTranslation' });
       if (!ready.success) throw new Error(ready.error || '翻译后端启动失败');
+
+      // The backend skips existing files under a task ID. Use a fresh ID
+      // for the entire chapter, but retain it across batches and reconnects.
+      cancelPendingCacheRestores();
+      await waitForCacheRestoreIdle();
+      const freshTaskId = await startFreshChapterTask(baseTaskId);
+      state.progressTasks.delete(state.taskId);
+      state.taskId = freshTaskId;
+      state.translated = 0;
+      state.failed = 0;
+      state.cacheRestored = false;
+      state.cacheAvailable = false;
+      state.entries.forEach(entry => {
+        if (entry.resultUrl) URL.revokeObjectURL(entry.resultUrl);
+        entry.resultUrl = '';
+        entry.cached = false;
+        entry.completed = false;
+        entry.failed = false;
+      });
+      setAllImageSources(true);
+      state.showingOriginal = false;
+      currentProgressTask = createProgressTask(state.taskId, currentChapterLabel, state.entries);
+      setActiveProgressTask(currentProgressTask.taskId);
       applyPreparedPluginBatchSize(ready);
       setProgressBackend(currentProgressTask, ready.backend, ready.pageProgressVersion);
       startProcessingClock();

@@ -11,34 +11,43 @@
     "message": "跟随当前后端 · MANGA CONFIGURATION"
   },
   "mangaConfigHelp": {
-    "message": "配置会应用到当前选择的后端。Windows 配置单独保存。"
+    "message": "配置会应用到当前选择的后端。云端配置单独保存。"
   },
   "mangaReadDefaults": {
     "message": "读取后端默认配置"
   },
   "mangaBackends": {
-    "message": "本机 / Windows / AIGate"
+    "message": "本地 / 云端"
   },
   "mangaSelectDevice": {
-    "message": "选择处理漫画图片的设备。Windows 使用 SSH 转发，AIGate 将图片发送到你选择的云端实例。"
+    "message": "选择处理漫画图片的后端。本地使用本机服务，云端根据填写的 IP:端口 连接远程翻译服务。"
   },
   "mangaLocal": {
-    "message": "本机 App"
+    "message": "本地"
   },
-  "mangaWindowsSsh": {
-    "message": "Windows 主机（局域网）"
+  "mangaCloud": {
+    "message": "云端"
   },
-  "mangaAddress": {
-    "message": "共享服务地址"
+  "mangaCloudEndpointLabel": {
+    "message": "云端地址（IP:端口）"
+  },
+  "mangaCloudEndpointPlaceholder": {
+    "message": "例如 127.0.0.1:15003 或 192.168.31.226:5003"
+  },
+  "mangaCloudEndpointHint": {
+    "message": "支持填写 IP:端口 或完整 http(s):// 地址，修改后自动保存并检查连接。"
+  },
+  "mangaCloudEndpointSaved": {
+    "message": "云端地址已保存：$1"
+  },
+  "mangaCloudEndpointInvalid": {
+    "message": "云端地址格式无效，请填写 IP:端口 或 http(s)://IP:端口"
+  },
+  "mangaBackendSettingsTitle": {
+    "message": "结果保存与批量设置"
   },
   "mangaConnectionHint": {
-    "message": "本机 App 使用 $1，Windows 使用 $2。本机启动和 AIGate 管理需要 Native Messaging 启动器。"
-  },
-  "mangaWindows": {
-    "message": "Windows 主机"
-  },
-  "mangaAigate": {
-    "message": "AIGate 云端"
+    "message": "本地使用 $1，云端使用 $2。本地启动需要 Native Messaging 启动器。"
   },
   "mangaNoConfig": {
     "message": "缺少后端配置"
@@ -77,16 +86,16 @@
     "message": "读取后端配置失败（$1）"
   },
   "mangaHttpError": {
-    "message": "Windows 翻译服务返回 HTTP $1"
+    "message": "云端翻译服务返回 HTTP $1"
   },
   "mangaInvalidServer": {
-    "message": "Windows 后端身份或配置接口不匹配"
+    "message": "云端后端身份或配置接口不匹配"
   },
-  "mangaWindowsConfigError": {
-    "message": "读取 Windows 配置失败（HTTP $1）"
+  "mangaCloudConfigError": {
+    "message": "读取云端配置失败（HTTP $1）"
   },
-  "mangaWindowsUnavailable": {
-    "message": "Windows 后端不可用（$1）。请检查局域网连接和 Windows 服务。"
+  "mangaCloudUnavailable": {
+    "message": "云端后端不可用（$1）。请检查填写的 IP:端口 和远程服务。"
   },
   "mangaSelectionChanged": {
     "message": "后端选择已改变，请重新应用配置"
@@ -100,23 +109,23 @@
   "mangaDisconnected": {
     "message": "$1未连接"
   },
-  "mangaSsh": {
-    "message": "局域网直连"
+  "mangaCloudDirect": {
+    "message": "云端连接"
   },
   "mangaLocalBridge": {
-    "message": "本地保存桥"
+    "message": "本地服务"
   },
   "mangaConnecting": {
     "message": "正在连接 $1…"
   },
-  "mangaWindowsOutput": {
-    "message": "Windows 输出路径"
+  "mangaCloudOutput": {
+    "message": "云端输出路径"
   },
   "mangaOutput": {
     "message": "插件独立保存路径"
   },
-  "mangaOutputWindowsHelp": {
-    "message": "填写 Windows 绝对路径，留空使用 Windows 默认输出目录。译图也可以在浏览器导出。"
+  "mangaOutputCloudHelp": {
+    "message": "填写云端服务所在主机的绝对路径，留空使用默认输出目录。译图也可以在浏览器导出。"
   },
   "mangaOutputHelp": {
     "message": "翻译结果和章节缓存会保存到此目录。"
@@ -124,26 +133,26 @@
   "mangaSummary": {
     "message": "$1 · 保存至 $2"
   },
-  "mangaWindowsNote": {
-    "message": "Windows 处理并保存图片。启用云端文字翻译后，识别出的文字和上下文会发送给主机配置的模型。"
+  "mangaCloudNote": {
+    "message": "云端按填写的 IP:端口 处理并保存图片。启用云端文字翻译后，识别出的文字和上下文会发送给服务端配置的模型。"
   },
   "mangaLocalNote": {
-    "message": "本机模式读取本机 manga-translator-ui/config/config.json。"
+    "message": "本地模式读取本机 manga-translator-ui/config/config.json。"
   },
-  "mangaWindowsPid": {
-    "message": "Windows 服务已连接 · PID $1"
+  "mangaCloudPid": {
+    "message": "云端服务已连接（$1）· PID $2"
   },
-  "mangaWindowsService": {
-    "message": "Windows 服务"
+  "mangaCloudService": {
+    "message": "云端服务"
   },
   "mangaLocalService": {
-    "message": "本机服务"
+    "message": "本地服务"
   },
   "mangaUnavailable": {
     "message": "$1未连接（$2）"
   },
-  "mangaCheckWindows": {
-    "message": "检查 SSH 转发及 Windows 服务"
+  "mangaCheckCloud": {
+    "message": "检查云端地址（IP:端口）及远程服务"
   },
   "mangaBackendUnavailable": {
     "message": "$1翻译后端不可用（$2）"
@@ -154,8 +163,8 @@
   "mangaSwitchFailed": {
     "message": "切换翻译后端失败（$1）"
   },
-  "mangaReconnectWindows": {
-    "message": "Windows 未连接，请在 AiServer 检查漫画翻译服务和 SSH 转发。"
+  "mangaReconnectCloud": {
+    "message": "云端未连接，请检查填写的 IP:端口 及远程漫画翻译服务。"
   },
   "mangaReconnectLocal": {
     "message": "本地服务未连接，请点击“启动本地服务”后再测试。"
