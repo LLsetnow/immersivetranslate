@@ -1813,6 +1813,62 @@ function getManga18ChapterRouteFromSender(sender) {
 }
 
 // 监听消息
+const PRONUNCIATION_MAX_LENGTH = 200;
+const PRONUNCIATION_TIMEOUT_MS = 4000;
+const PRONUNCIATION_MAX_BYTES = 2 * 1024 * 1024;
+const PRONUNCIATION_CACHE_MAX = 64;
+const englishPronunciationCache = new Map();
+
+async function fetchEnglishPronunciation(rawText, rawAccent = 'us') {
+  const text = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!text || text.length > PRONUNCIATION_MAX_LENGTH) {
+    throw new Error('文本长度不适合在线词典发音');
+  }
+  const accent = rawAccent === 'uk' ? 'uk' : 'us';
+  const cacheKey = `${accent}:${text.toLowerCase()}`;
+  const cached = englishPronunciationCache.get(cacheKey);
+  if (cached) {
+    englishPronunciationCache.delete(cacheKey);
+    englishPronunciationCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  const voiceType = accent === 'uk' ? '1' : '2';
+  const url = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=${voiceType}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PRONUNCIATION_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      cache: 'force-cache',
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.startsWith('audio/')) {
+      throw new Error('发音接口未返回音频');
+    }
+    const buffer = await response.arrayBuffer();
+    if (!buffer.byteLength || buffer.byteLength > PRONUNCIATION_MAX_BYTES) {
+      throw new Error('发音音频大小异常');
+    }
+    const payload = {
+      mimeType: contentType.split(';')[0] || 'audio/mpeg',
+      data: arrayBufferToBase64(buffer),
+    };
+    englishPronunciationCache.set(cacheKey, payload);
+    while (englishPronunciationCache.size > PRONUNCIATION_CACHE_MAX) {
+      const oldestKey = englishPronunciationCache.keys().next().value;
+      englishPronunciationCache.delete(oldestKey);
+    }
+    return payload;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   console.log('[后台脚本] 收到消息:', request.action, request.messageId || '');
 
@@ -2008,6 +2064,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       preferred_translator: currentTranslator
     }).then(() => sendResponse({ success: true, currentTranslator }))
       .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+
+  if (request.action === 'fetchEnglishPronunciation') {
+    fetchEnglishPronunciation(request.text, request.accent)
+      .then(audio => sendResponse({ success: true, ...audio }))
+      .catch(error => sendResponse({ success: false, error: error.message || '获取发音失败' }));
     return true;
   }
 

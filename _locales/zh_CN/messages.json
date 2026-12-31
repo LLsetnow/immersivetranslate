@@ -171,5 +171,23 @@
   },
   "mangaBatchErrorFallback": {
     "message": "翻译后端批量处理失败"
+  },
+  "selectionPronounceUs": {
+    "message": "美"
+  },
+  "selectionPronounceUk": {
+    "message": "英"
+  },
+  "selectionPronounceUsAria": {
+    "message": "朗读美式英文发音"
+  },
+  "selectionPronounceUkAria": {
+    "message": "朗读英式英文发音"
+  },
+  "selectionPronounceStopAria": {
+    "message": "停止朗读"
+  },
+  "selectionPronounceFailed": {
+    "message": "发音暂不可用"
   }
 }
