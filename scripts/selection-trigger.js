@@ -6,6 +6,7 @@
 
   const HOST_ID = '__immersive_translation_selection_ui__';
   const MAX_LENGTH = 5000;
+  const DICT_PRONUNCIATION_MAX_LENGTH = 200;
   const HIDE_DELAY_MS = 2500;
   const CLICK_AWAY_DELAY_MS = 300;
   const SELECTION_HOVER_PADDING = 8;
@@ -17,12 +18,36 @@
   let isTranslating = false;
   let translationToken = 0;
   let repositionFrame = null;
+  let speechToken = 0;
+  let activeAudio = null;
+  let activeAudioUrl = '';
+  let activeSpeechAccent = '';
+  let pronounceErrorTimer = null;
+
+  function getMessage(key, fallback = '') {
+    try {
+      const value = chrome?.i18n?.getMessage?.(key);
+      if (value) return value;
+    } catch {
+      // Ignore missing i18n context in tests or torn-down frames.
+    }
+    return fallback;
+  }
 
   function isChineseText(text) {
     const meaningful = text.replace(/[\s\d.,;:!?()[\]{}'"，。；：！？（）【】「」『』、]/g, '');
     if (!meaningful) return false;
     const chineseCount = (meaningful.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length;
     return chineseCount / meaningful.length > 0.5;
+  }
+
+  function hasEnglishText(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return false;
+    const latinCount = (raw.match(/[A-Za-z]/g) || []).length;
+    if (latinCount === 0) return false;
+    const otherLetters = (raw.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff]/g) || []).length;
+    return latinCount / (latinCount + otherLetters) >= 0.4;
   }
 
   function isEditableSelection(selection) {
@@ -96,6 +121,29 @@
         .close { width: 26px; height: 26px; font-size: 20px; line-height: 1; }
         .close:hover, .copy:hover { background: rgba(255,255,255,.09); color: #fff; }
         .source { max-height: 76px; overflow: auto; color: #9da9c7; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+        .pronunciation-bar { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+        .pronunciation-bar[hidden] { display: none; }
+        .pronounce-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          padding: 3px 8px;
+          border: 1px solid rgba(190, 207, 255, .18);
+          border-radius: 999px;
+          color: #b9c7ed;
+          background: rgba(138, 168, 255, .09);
+          cursor: pointer;
+          font: inherit;
+          font-size: 11px;
+          line-height: 1.4;
+          transition: background .16s ease, border-color .16s ease, color .16s ease;
+        }
+        .pronounce-btn:hover { background: rgba(138, 168, 255, .2); border-color: rgba(183, 200, 255, .42); color: #fff; }
+        .pronounce-btn:focus-visible { outline: 2px solid rgba(183, 200, 255, .75); outline-offset: 2px; }
+        .pronounce-btn.playing { background: rgba(138, 168, 255, .28); border-color: #8aa8ff; color: #fff; }
+        .pronounce-icon { width: 12px; height: 12px; flex: 0 0 auto; fill: currentColor; }
+        .pronounce-error { color: #ffb5b5; font-size: 11px; margin-left: 4px; }
+        .pronounce-error[hidden] { display: none; }
         .divider { height: 1px; margin: 12px 0; background: rgba(190, 207, 255, .14); }
         .result { min-height: 46px; color: #f6f8ff; font-size: 16px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
         .loading { color: #aebbe0; font-size: 13px; }
@@ -113,6 +161,17 @@
             <button class="close" type="button" data-action="close" aria-label="关闭">×</button>
           </div>
           <div class="source"></div>
+          <div class="pronunciation-bar" hidden>
+            <button class="pronounce-btn" type="button" data-action="speak" data-accent="us" aria-pressed="false" aria-label="${getMessage('selectionPronounceUsAria', '朗读美式英文发音')}" title="${getMessage('selectionPronounceUsAria', '朗读美式英文发音')}">
+              <svg class="pronounce-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4h4l5 4V6L7 10H3zm13.5 2a4.5 4.5 0 0 0-2.5-4.03v8.05A4.49 4.49 0 0 0 16.5 12zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54z"/></svg>
+              <span>${getMessage('selectionPronounceUs', '美')}</span>
+            </button>
+            <button class="pronounce-btn" type="button" data-action="speak" data-accent="uk" aria-pressed="false" aria-label="${getMessage('selectionPronounceUkAria', '朗读英式英文发音')}" title="${getMessage('selectionPronounceUkAria', '朗读英式英文发音')}">
+              <svg class="pronounce-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4h4l5 4V6L7 10H3zm13.5 2a4.5 4.5 0 0 0-2.5-4.03v8.05A4.49 4.49 0 0 0 16.5 12zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54z"/></svg>
+              <span>${getMessage('selectionPronounceUk', '英')}</span>
+            </button>
+            <span class="pronounce-error" hidden></span>
+          </div>
           <div class="divider"></div>
           <div class="result"></div>
           <div class="card-foot"><button class="copy" type="button" data-action="copy">复制译文</button></div>
@@ -137,9 +196,11 @@
     shadow.querySelector('.card').addEventListener('pointerenter', () => cancelScheduledHide());
     trigger.addEventListener('click', startFromPointer);
     shadow.addEventListener('click', event => {
-      const action = event.target.closest('[data-action]')?.dataset.action;
+      const actionTarget = event.target.closest('[data-action]');
+      const action = actionTarget?.dataset.action;
       if (action === 'close') hideAll(shadow);
       if (action === 'copy') copyResult(shadow);
+      if (action === 'speak') speakEnglish(shadow, actionTarget.dataset.accent || 'us');
     });
     return shadow;
   }
@@ -200,6 +261,10 @@
   function handlePointerMove(event) {
     const host = document.getElementById(HOST_ID);
     if (!host || !pendingRange || !isUIVisible(host.shadowRoot)) return;
+    if (activeSpeechAccent) {
+      cancelScheduledHide();
+      return;
+    }
 
     const eventPath = typeof event.composedPath === 'function' ? event.composedPath() : [];
     const overUI = host.contains(event.target) || eventPath.includes(host);
@@ -283,9 +348,230 @@
     });
   }
 
+  function setPronounceButtonsState(shadow, playingAccent = '') {
+    activeSpeechAccent = playingAccent;
+    const stopLabel = getMessage('selectionPronounceStopAria', '停止朗读');
+    shadow.querySelectorAll('[data-action="speak"]').forEach(button => {
+      const accent = button.dataset.accent || 'us';
+      const isPlaying = accent === playingAccent;
+      const defaultLabel = accent === 'uk'
+        ? getMessage('selectionPronounceUkAria', '朗读英式英文发音')
+        : getMessage('selectionPronounceUsAria', '朗读美式英文发音');
+      button.classList.toggle('playing', isPlaying);
+      button.setAttribute('aria-pressed', String(isPlaying));
+      button.setAttribute('aria-label', isPlaying ? stopLabel : defaultLabel);
+      button.title = isPlaying ? stopLabel : defaultLabel;
+    });
+  }
+
+  function setPronounceError(shadow, message = '') {
+    if (pronounceErrorTimer !== null) {
+      window.clearTimeout(pronounceErrorTimer);
+      pronounceErrorTimer = null;
+    }
+    const node = shadow.querySelector('.pronounce-error');
+    if (!node) return;
+    if (!message) {
+      node.textContent = '';
+      node.hidden = true;
+      return;
+    }
+    node.textContent = message;
+    node.hidden = false;
+    pronounceErrorTimer = window.setTimeout(() => {
+      pronounceErrorTimer = null;
+      node.textContent = '';
+      node.hidden = true;
+    }, 2500);
+  }
+
+  function cleanupActiveAudio() {
+    if (activeAudio) {
+      try {
+        activeAudio.onended = null;
+        activeAudio.onerror = null;
+        activeAudio.pause();
+        activeAudio.removeAttribute('src');
+      } catch {
+        // Ignore media teardown errors.
+      }
+      activeAudio = null;
+    }
+    if (activeAudioUrl) {
+      try {
+        URL.revokeObjectURL(activeAudioUrl);
+      } catch {
+        // Ignore revoke errors.
+      }
+      activeAudioUrl = '';
+    }
+  }
+
+  function stopSpeech(shadow) {
+    speechToken += 1;
+    cleanupActiveAudio();
+    try {
+      if (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // Ignore speechSynthesis cancel errors.
+    }
+    if (shadow) {
+      setPronounceButtonsState(shadow, '');
+      setPronounceError(shadow, '');
+    } else {
+      activeSpeechAccent = '';
+    }
+  }
+
+  function base64ToBlob(base64, mimeType) {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mimeType || 'audio/mpeg' });
+  }
+
+  function pickEnglishVoice(accent) {
+    if (!window.speechSynthesis || typeof window.speechSynthesis.getVoices !== 'function') return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (!voices.length) return null;
+    const targetPrefix = accent === 'uk' ? 'en-gb' : 'en-us';
+    const preferredNames = accent === 'uk'
+      ? ['daniel', 'serena', 'martha', 'kate', 'google uk english']
+      : ['samantha', 'ava', 'allison', 'alex', 'google us english'];
+    const matchingAccent = voices.filter(v => String(v.lang || '').toLowerCase().replace('_', '-').startsWith(targetPrefix));
+    for (const name of preferredNames) {
+      const hit = matchingAccent.find(v => String(v.name || '').toLowerCase().includes(name));
+      if (hit) return hit;
+    }
+    if (matchingAccent.length) return matchingAccent[0];
+    return voices.find(v => String(v.lang || '').toLowerCase().startsWith('en')) || null;
+  }
+
+  function playWithWebSpeech(shadow, text, accent, token) {
+    return new Promise((resolve, reject) => {
+      if (!window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== 'function') {
+        reject(new Error('Web Speech API unavailable'));
+        return;
+      }
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new window.SpeechSynthesisUtterance(text);
+        utterance.lang = accent === 'uk' ? 'en-GB' : 'en-US';
+        const voice = pickEnglishVoice(accent);
+        if (voice) utterance.voice = voice;
+        utterance.onend = () => {
+          if (token === speechToken) setPronounceButtonsState(shadow, '');
+          resolve();
+        };
+        utterance.onerror = event => {
+          if (token === speechToken) setPronounceButtonsState(shadow, '');
+          reject(new Error(event?.error || 'speechSynthesis error'));
+        };
+        window.speechSynthesis.speak(utterance);
+      } catch (error) {
+        if (token === speechToken) setPronounceButtonsState(shadow, '');
+        reject(error);
+      }
+    });
+  }
+
+  function requestPronunciationAudio(text, accent) {
+    return new Promise((resolve, reject) => {
+      if (!chrome?.runtime?.sendMessage) {
+        reject(new Error('runtime unavailable'));
+        return;
+      }
+      chrome.runtime.sendMessage({
+        action: 'fetchEnglishPronunciation',
+        text,
+        accent,
+      }, response => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+          return;
+        }
+        if (!response || !response.success || !response.data) {
+          reject(new Error(response?.error || 'no audio'));
+          return;
+        }
+        resolve(response);
+      });
+    });
+  }
+
+  function playBase64Audio(shadow, base64, mimeType, token) {
+    return new Promise((resolve, reject) => {
+      cleanupActiveAudio();
+      const blob = base64ToBlob(base64, mimeType);
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      activeAudio = audio;
+      activeAudioUrl = url;
+      const finish = () => {
+        if (activeAudio === audio) cleanupActiveAudio();
+        if (token === speechToken) setPronounceButtonsState(shadow, '');
+      };
+      audio.onended = () => {
+        finish();
+        resolve();
+      };
+      audio.onerror = () => {
+        finish();
+        reject(new Error('audio element error'));
+      };
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise.catch(error => {
+          finish();
+          reject(error);
+        });
+      }
+    });
+  }
+
+  async function speakEnglish(shadow, rawAccent = 'us') {
+    const accent = rawAccent === 'uk' ? 'uk' : 'us';
+    const text = String(pendingText || shadow.querySelector('.source')?.textContent || '').trim();
+    if (!text) return;
+    if (activeSpeechAccent === accent) {
+      stopSpeech(shadow);
+      return;
+    }
+
+    stopSpeech(shadow);
+    cancelScheduledHide();
+    const token = ++speechToken;
+    setPronounceButtonsState(shadow, accent);
+
+    const normalizedText = text.replace(/\s+/g, ' ');
+    if (normalizedText.length <= DICT_PRONUNCIATION_MAX_LENGTH) {
+      try {
+        const audioPayload = await requestPronunciationAudio(normalizedText, accent);
+        if (token !== speechToken) return;
+        await playBase64Audio(shadow, audioPayload.data, audioPayload.mimeType, token);
+        return;
+      } catch {
+        if (token !== speechToken) return;
+      }
+    }
+
+    try {
+      await playWithWebSpeech(shadow, normalizedText, accent, token);
+    } catch {
+      if (token !== speechToken) return;
+      setPronounceButtonsState(shadow, '');
+      setPronounceError(shadow, getMessage('selectionPronounceFailed', '发音暂不可用'));
+    }
+  }
+
   function showTrigger(text, range) {
     const shadow = ensureUI();
     if (pendingText !== text) {
+      stopSpeech(shadow);
       translationToken += 1;
       isTranslating = false;
     }
@@ -293,6 +579,8 @@
     pendingText = text;
     pendingRange = range.cloneRange();
     shadow.querySelector('.source').textContent = text;
+    const pronunciationBar = shadow.querySelector('.pronunciation-bar');
+    if (pronunciationBar) pronunciationBar.hidden = !hasEnglishText(text);
     shadow.querySelector('.result').textContent = '';
     shadow.querySelector('.trigger-shell').hidden = false;
     shadow.querySelector('.card-shell').hidden = true;
@@ -301,6 +589,7 @@
   }
 
   function hideAll(shadow = ensureUI()) {
+    stopSpeech(shadow);
     cancelScheduledHide();
     shadow.querySelector('.trigger-shell').hidden = true;
     shadow.querySelector('.card-shell').hidden = true;
